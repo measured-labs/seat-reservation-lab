@@ -68,6 +68,9 @@ seat:
     ttl: 1s
     # redis 모드 전용 Redis 연결의 명령 · 연결 제한 시간(넘으면 실패로 세고 DB로 답한다). 공용 spring.data.redis.* 연결(Redis 선점 전략 등)과 별개다
     redis-timeout: 200ms
+    # 캐시 형태(ttl · redis · event): objects = 좌석 목록을 담고 응답마다 직렬화 | bytes = DB에서 읽은 순간 만든 응답 바이트(JSON · gzip)를 담아 그대로 낸다
+    #   (gzip을 받는 요청엔 Content-Encoding: gzip — 서버 응답 압축이 다시 걸리지 않는다). none에서는 효과 없음
+    cache-form: objects
     push:
       enabled: false
   hold:
