@@ -13,6 +13,7 @@ import org.springframework.test.web.servlet.get
 import java.util.Base64
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 
 /** B1 — Redis bytes 값이 gzip 머리만 맞고 본문이 손상됐으면 적중으로 쓰지 않는다: get 실패 +1 · DB로 200(gzip을 받든 안 받든) */
@@ -48,20 +49,106 @@ class SeatMapBytesRedisCorruptTest : SeatMapBytesBase() {
     }
 }
 
-/** B4 — ttl × bytes에서 body()와 seats()가 섞여도 예외 없이 각자 맞는 값 */
+/**
+ * 캐시 형태는 하나만 담는다(계약 §1 · §3) — bytes 설정에서는 [SeatMapView.body]만 · objects(또는 none)에서는 [SeatMapView.seats]만 쓴다.
+ * 섞어 부르면 IllegalStateException이고 다른 형태의 캐시(앱 메모리 · Redis 좌석 목록 키)는 채워지지 않는다.
+ */
 @TestPropertySource(properties = [MAP_TTL, FORM_BYTES])
 class SeatMapBytesMixedCallsTest : SeatMapBytesBase() {
     @Test
-    fun `B4 — body 뒤 seats · seats 뒤 body`() {
-        val (a, b) = seats(2)
+    fun `ttl × bytes — seats는 던지고 DB를 읽지 않는다 · body는 자기 형태 그대로`() {
+        seats(2)
         val json = objectsBytes(adapter, view.readDb(s))
+        assertContentEquals(json, view.body(s).json())
+        val db = requests("ttl", "db")
+        val hit = requests("ttl", "cache")
+        assertFailsWith<IllegalStateException> { view.seats(s) }
+        assertEquals(db, requests("ttl", "db"), "seats는 DB를 읽지 않는다(좌석 목록 캐시를 채우지 않는다)")
+        assertEquals(hit, requests("ttl", "cache"))
+        assertContentEquals(json, view.body(s).json(), "body는 여전히 자기 캐시에서")
+        assertEquals(hit + 1, requests("ttl", "cache"))
+    }
+}
+
+@Import(RedisTestcontainersConfiguration::class)
+@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES])
+class SeatMapBytesRedisMixedCallsTest : SeatMapBytesBase() {
+    @Autowired lateinit var redis: StringRedisTemplate
+
+    @Test
+    fun `redis × bytes — seats는 던지고 좌석 목록 키를 만들지 않는다`() {
+        seats(1)
         view.body(s)
-        assertEquals(view.readDb(s), view.seats(s), "body 뒤 seats")
-        assertEquals(listOf(a, b), view.seats(s).map { it.seatId })
-        clock.advance(java.time.Duration.ofSeconds(2)) // TTL 지남 — 다시 적재
-        view.seats(s)
-        val body = view.body(s)
-        assertContentEquals(json, body.json(), "seats 뒤 body")
+        assertFailsWith<IllegalStateException> { view.seats(s) }
+        assertEquals(true, redis.hasKey("${SeatMapView.REDIS_BYTES_KEY_PREFIX}$s"))
+        assertEquals(false, redis.hasKey("${SeatMapView.REDIS_KEY_PREFIX}$s"), "좌석 목록 키는 없다")
+    }
+}
+
+@TestPropertySource(properties = [MAP_TTL, FORM_OBJECTS])
+class SeatMapObjectsMixedCallsTest : SeatMapBytesBase() {
+    @Test
+    fun `ttl × objects — body는 던진다 · seats는 그대로`() {
+        val (a) = seats(1)
+        assertEquals(listOf(a), view.seats(s).map { it.seatId })
+        assertFailsWith<IllegalStateException> { view.body(s) }
+    }
+}
+
+/**
+ * 손상된 Redis bytes 값(계약 §3 — 형식 · 길이 · 무결성) — 담긴 형태대로 모든 칸을 검사한 뒤에만 형태가 설정과 다른지 본다:
+ * 형태 칸이 설정과 달라도 깨진 값은 get 실패 · gzip 표지인데 본문이 gzip이 아닌 값(길이 · CRC를 그 바이트에 맞춤)도 get 실패 → DB로 200.
+ */
+@Import(RedisTestcontainersConfiguration::class)
+@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES])
+class SeatMapBytesRedisMalformedTest : SeatMapBytesBase() {
+    @Autowired lateinit var redis: StringRedisTemplate
+
+    private fun key() = "${SeatMapView.REDIS_BYTES_KEY_PREFIX}$s"
+    private fun epoch() = redis.opsForValue().get(SeatMapView.REDIS_EPOCH_KEY) ?: "0"
+    private fun crc(b: ByteArray) = java.util.zip.CRC32().apply { update(b) }.value.toString(16)
+
+    /** gzip 표지 · 본문 = [body](길이 · CRC32는 그 바이트에 맞춘다) */
+    private fun gzipLabelled(body: ByteArray) =
+        "${epoch()} ${clock.instant()} gzip ${body.size} ${crc(body)} ${Base64.getEncoder().encodeToString(body)}"
+
+    @Test
+    fun `gzip 표지 · 본문은 gzip 아님 — 압축 없는 GET · gzip GET 모두 DB로 200 · get 실패 +1`() {
+        mixedSeats(30)
+        val json = objectsBytes(adapter, view.readDb(s))
+        val realGzip = java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(json) } }.toByteArray()
+        val wrongMethod = realGzip.copyOf().also { it[2] = 0x07 }
+        val bodies = listOf("[]".toByteArray(), json, byteArrayOf(0x1f), byteArrayOf(0x1f, 0x8b.toByte()), wrongMethod)
+        for (body in bodies) for (gzipRequest in listOf(false, true)) {
+            redis.opsForValue().set(key(), gzipLabelled(body))
+            val get0 = redisFailures("get")
+            val why = "본문 앞 ${body.take(3)} · gzip 요청=$gzipRequest"
+            val r = if (gzipRequest) gzipRaw() else mapRaw()
+            assertEquals(200, r.status, why)
+            val b = if (r.getHeader("Content-Encoding") == "gzip") gunzipOnce(r.contentAsByteArray) else r.contentAsByteArray
+            assertContentEquals(json, b, why)
+            assertEquals(get0 + 1, redisFailures("get"), why)
+        }
+    }
+
+    @Test
+    fun `gzip 인스턴스 · identity 표지인데 깨진 값 — 형태가 달라도 get 실패 +1 · DB로 200`() {
+        val (a) = seats(1)
+        val now = clock.instant()
+        val e = epoch()
+        val bad = listOf(
+            "$e $now identity 3 0 []", // CRC32 틀림
+            "$e $now identity 9 ${crc("[]".toByteArray())} []", // 길이 틀림
+            "$e $now identity 2 ${crc("[]".toByteArray())}", // 칸 모자람
+            "$e notatime identity 2 ${crc("[]".toByteArray())} []", // 시각 형식
+            "x $now identity 2 ${crc("[]".toByteArray())} []", // 세대 형식
+        )
+        for (v in bad) {
+            redis.opsForValue().set(key(), v)
+            val get0 = redisFailures("get")
+            assertEquals(mapOf(a to true), map(), v)
+            assertEquals(get0 + 1, redisFailures("get"), v)
+        }
     }
 }
 
@@ -120,6 +207,29 @@ class SeatMapBytesRedisFormMismatchTest : SeatMapBytesBase() {
         val hit = requests("redis", "cache")
         assertContentEquals(json, gzipRaw().contentAsByteArray)
         assertEquals(hit + 1, requests("redis", "cache"), "다시 담은 값은 적중")
+    }
+
+    @Test
+    fun `identity 인스턴스 — gzip 표지인데 깨진 값(base64 · CRC32 · gzip 머리)은 형태가 달라도 get 실패 +1 · DB로 200`() {
+        mixedSeats(5)
+        val json = objectsBytes(adapter, view.readDb(s))
+        val key = "${SeatMapView.REDIS_BYTES_KEY_PREFIX}$s"
+        val epoch = redis.opsForValue().get(SeatMapView.REDIS_EPOCH_KEY) ?: "0"
+        val notGzip = "[]".toByteArray()
+        val notGzipCrc = java.util.zip.CRC32().apply { update(notGzip) }.value.toString(16)
+        val bad = listOf(
+            "$epoch ${clock.instant()} gzip 3 0 !!!", // base64 아님
+            "$epoch ${clock.instant()} gzip 2 0 ${Base64.getEncoder().encodeToString(notGzip)}", // CRC32 틀림
+            "$epoch ${clock.instant()} gzip 2 $notGzipCrc ${Base64.getEncoder().encodeToString(notGzip)}", // gzip 머리 아님
+        )
+        for (v in bad) {
+            redis.opsForValue().set(key, v)
+            val get0 = redisFailures("get")
+            val r = gzipRaw()
+            assertEquals(200, r.status, v)
+            assertContentEquals(json, r.contentAsByteArray, v)
+            assertEquals(get0 + 1, redisFailures("get"), v)
+        }
     }
 }
 
