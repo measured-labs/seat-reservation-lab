@@ -7,9 +7,10 @@
 | 키 | 값 | 기본 |
 |---|---|---|
 | `seat.seat-map.cache-form` | `objects` · `bytes` | `objects` |
+| `seat.seat-map.bytes-encoding` | `gzip` · `identity` (bytes일 때 담는 형태 — 재합의 2 Q/A 15) | `gzip` |
 
 - `objects` = 1단계 그대로(캐시가 좌석 목록을 담고 응답마다 직렬화).
-- `bytes` = 캐시가 맵을 DB에서 읽은 그 순간 만든 응답 바이트(JSON 하나, gzip 하나)를 담는다. ttl · redis · event 세 모드에 적용된다. `none`에서는 담을 캐시가 없어 효과가 없다(응답 · 지표가 objects와 같다 — 기동은 된다).
+- `bytes` = 캐시가 맵을 DB에서 읽은 그 순간 만든 응답 바이트를 **`bytes-encoding` 형태 하나만** 담는다(gzip이면 gzip 바이트, identity면 JSON 바이트 — 앱 메모리 · Redis 모두). 요청이 다른 형태를 바라면 그때 변환한다(gzip을 담았는데 gzip을 받지 않는 요청 = 풀어서 · identity를 담았는데 gzip을 받는 요청 = 응답 압축 설정을 따른다). ttl · redis · event 세 모드에 적용된다. `none`에서는 담을 캐시가 없어 효과가 없다(응답 · 지표가 objects와 같다 — 기동은 된다).
 
 ## 2. HTTP (`GET /api/schedules/{scheduleId}/seats`)
 
@@ -19,6 +20,9 @@
 - 404(회차 없음 · 본문 `code` = `SEAT_NOT_FOUND`) · 0석 회차 `[]`는 1단계와 같다.
 
 ## 3. 캐시 동작
+
+- Redis 키: objects = `seatmap:{회차}`(1단계) · bytes = `seatmap-bytes:{회차}`(값에 초기화 세대 · 읽기 시작 시각 · 담은 형태 · 본문 — 형식은 구현 세부). Redis 값이 손상됐으면(형식 · 길이 · 무결성 검사 실패) 캐시 적중으로 쓰지 않고 `seat.seatmap.redis.failures{op=get}`을 올린 뒤 DB로 200 — 손상된 본문을 그대로 내지 않는다(리뷰 B1).
+- `Accept`가 JSON을 받지 않는 요청(`Accept: text/html` 등)은 objects와 같게 406이다(리뷰 B5).
 
 - 무효화(event — 쓰기 경로 커밋 뒤) · 세대 번호(무효화와 적재의 경합) · TTL(앱 `Clock` 기준 · 읽기 시작 시각부터) · Redis 초기화 세대 · Redis 실패 격리(DB로 200 + `seat.seatmap.redis.failures`) · loadtest 초기화의 전체 비움은 `objects`와 같다. 1단계 시험용 훅 `SeatMapTestHooks.afterDbRead`도 같은 자리(DB 읽기 직후 · 적재 전)에서 불린다.
 - 지표 `seat.seatmap.requests`(`mode`, `source`) · `seat.seatmap.age`는 `objects`와 같은 규칙으로 센다.
