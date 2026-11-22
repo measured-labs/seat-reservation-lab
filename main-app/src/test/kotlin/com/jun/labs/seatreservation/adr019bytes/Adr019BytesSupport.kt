@@ -16,7 +16,9 @@ import com.jun.labs.seatreservation.support.PIN_SHAPE_ONE_SHOT
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContext
+import org.springframework.context.ApplicationListener
 import org.springframework.context.ConfigurableApplicationContext
+import org.springframework.context.event.ContextClosedEvent
 import org.springframework.http.MediaType
 import org.springframework.util.unit.DataSize
 import org.testcontainers.containers.PostgreSQLContainer
@@ -118,7 +120,9 @@ fun rawPost(port: Int, path: String, userId: Long): RawHttp {
 
 /**
  * '같은 상태의 objects 응답' 기준 앱 — 같은 PostgreSQL을 보는 두 번째 업무 앱(mode none · cache-form objects · 압축 끔).
- * 컨테이너(JDBC URL)마다 한 번 띄워 JVM 끝까지 둔다(컨텍스트 캐시처럼). 기동 인자는 IntegrationTest 고정 키와 같고(옛 동작 고정 · 스케줄러 끔),
+ * 컨테이너(JDBC URL)마다 한 번 띄워 그 컨테이너를 가진 테스트 컨텍스트가 닫힐 때 함께 닫는다(컨텍스트 캐시에서 밀려나거나 JVM이 끝날 때).
+ * JVM 끝까지 두면 밀려난 컨텍스트 수만큼 기준 앱이 쌓여 전체 시험이 힙 부족으로 끝나지 않았다(task 02a-leak · 힙 덤프 GC root).
+ * 기동 인자는 IntegrationTest 고정 키와 같고(옛 동작 고정 · 스케줄러 끔),
  * 명령줄 인자라 application.yml보다 우선한다. 'test' 프로필은 테스트 클래스패스의 config/application.properties가 더한다.
  */
 object ObjectsOracle {
@@ -128,8 +132,18 @@ object ObjectsOracle {
         Runtime.getRuntime().addShutdownHook(Thread { apps.values.forEach { runCatching { it.close() } } })
     }
 
-    fun port(pg: PostgreSQLContainer<*>): Int {
-        val ctx = apps.computeIfAbsent(pg.jdbcUrl) { boot(pg) }
+    /** [owner] = [pg]를 빈으로 가진 테스트 컨텍스트 — 그것이 닫힐 때(컨테이너가 멈추기 전) 기준 앱도 닫는다. */
+    fun port(pg: PostgreSQLContainer<*>, owner: ConfigurableApplicationContext): Int {
+        val url = pg.jdbcUrl
+        val ctx = apps.computeIfAbsent(url) {
+            boot(pg).also {
+                owner.addApplicationListener(object : ApplicationListener<ContextClosedEvent> {
+                    override fun onApplicationEvent(event: ContextClosedEvent) {
+                        if (event.applicationContext === owner) apps.remove(url)?.let { app -> runCatching { app.close() } }
+                    }
+                })
+            }
+        }
         return assertNotNull(ctx.environment.getProperty("local.server.port"), "objects 기준 앱의 포트").toInt()
     }
 
@@ -158,7 +172,7 @@ abstract class Adr019BytesBase : Adr019Base() {
 
     @Autowired lateinit var appCtx: ApplicationContext
 
-    private val oraclePort: Int by lazy { ObjectsOracle.port(appCtx.getBean(PostgreSQLContainer::class.java)) }
+    private val oraclePort: Int by lazy { ObjectsOracle.port(appCtx.getBean(PostgreSQLContainer::class.java), appCtx as ConfigurableApplicationContext) }
 
     fun mapPath(scheduleId: Long): String = "/api/schedules/$scheduleId/seats"
 
