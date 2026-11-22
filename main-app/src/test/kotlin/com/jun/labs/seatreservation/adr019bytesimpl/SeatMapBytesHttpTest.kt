@@ -20,6 +20,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDOM_PORT
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.annotation.Import
+import org.springframework.test.annotation.DirtiesContext
 import org.springframework.test.context.TestPropertySource
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter
 import java.net.URI
@@ -43,6 +44,8 @@ import kotlin.test.assertTrue
     ],
 )
 @Import(TestcontainersConfiguration::class, IntegrationTest.ClockConfig::class)
+// 이 패키지의 설정 조합(형태 · 인코딩 · 압축 · 모드)마다 컨텍스트가 하나씩 생긴다 — 끝나면 닫아 전체 실행의 컨텍스트 캐시(최대 32 · 힙 2g)를 차지하지 않게 한다
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 abstract class SeatMapBytesHttpCases(
     /** 이 설정에서 gzip을 받는 요청에 gzip으로 답하는 최소 본문 크기(없으면 압축하지 않는다) */
     private val gzipFrom: Int?,
@@ -137,3 +140,19 @@ class SeatMapObjectsTtlCompressionOffTest : SeatMapBytesHttpCases(gzipFrom = nul
 @Import(com.jun.labs.seatreservation.RedisTestcontainersConfiguration::class)
 @TestPropertySource(properties = [com.jun.labs.seatreservation.adr019impl.MAP_REDIS, FORM_BYTES, COMPRESSION_ON])
 class SeatMapBytesRedisCompressionOnTest : SeatMapBytesHttpCases(gzipFrom = 0)
+
+/**
+ * bytes · identity · 응답 압축 켬 — JSON을 담고, gzip을 받는 요청은 Tomcat이 압축한다(한 겹). bytes 응답은 Content-Length가 있어
+ * Tomcat의 최소 크기(2KB) 판정이 걸린다 — 그보다 작은 본문은 압축하지 않는다(응답 압축 설정을 따름)
+ */
+@TestPropertySource(properties = [MAP_TTL, FORM_BYTES, ENCODING_IDENTITY, COMPRESSION_ON])
+class SeatMapBytesIdentityCompressionOnTest : SeatMapBytesHttpCases(gzipFrom = 2048)
+
+/** bytes · identity · 응답 압축 끔 — gzip을 받는 요청에도 JSON 그대로 */
+@TestPropertySource(properties = [MAP_EVENT, FORM_BYTES, ENCODING_IDENTITY, COMPRESSION_OFF])
+class SeatMapBytesIdentityCompressionOffTest : SeatMapBytesHttpCases(gzipFrom = null)
+
+/** bytes · gzip(명시) · 응답 압축 끔 · redis — gzip 바이트를 담고 받는 요청엔 그대로 */
+@Import(com.jun.labs.seatreservation.RedisTestcontainersConfiguration::class)
+@TestPropertySource(properties = [com.jun.labs.seatreservation.adr019impl.MAP_REDIS, FORM_BYTES, ENCODING_GZIP, COMPRESSION_OFF])
+class SeatMapBytesRedisGzipCompressionOffTest : SeatMapBytesHttpCases(gzipFrom = 0)

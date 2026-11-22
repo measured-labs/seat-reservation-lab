@@ -45,6 +45,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** MockMvc 위의 bytes 시험 공용 — gzip을 받는 GET(MockMvc는 서버 압축이 없다 — 이중 압축은 SeatMapBytesHttpTest가 본다) */
+// 이 패키지의 설정 조합(형태 · 인코딩 · 압축 · 모드)마다 컨텍스트가 하나씩 생긴다 — 끝나면 닫아 전체 실행의 컨텍스트 캐시(최대 32 · 힙 2g)를 차지하지 않게 한다
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 abstract class SeatMapBytesBase : SeatMapImplBase() {
     @Autowired lateinit var adapter: RequestMappingHandlerAdapter
     @Autowired lateinit var view: SeatMapView
@@ -70,6 +72,7 @@ abstract class SeatMapBytesBase : SeatMapImplBase() {
 
 /** ttl · bytes — 1단계 TTL 시험(경계 999ms/1s · 쓰기 무효화 없음 · 나이 지표)을 그대로 돌린다 + Redis에 닿지 않는다 */
 @TestPropertySource(properties = [MAP_TTL, FORM_BYTES, "spring.data.redis.port=1"])
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class SeatMapBytesTtlTest : SeatMapTtlCases("ttl") {
     @Autowired lateinit var view: SeatMapView
 
@@ -163,6 +166,7 @@ class SeatMapAcceptsGzipTest {
 /** redis · bytes — 1단계 TTL 시험 그대로 + 값 형식 · 읽을 수 없는 값 · 쓰기 실패 · gzip 적중 */
 @Import(RedisTestcontainersConfiguration::class)
 @TestPropertySource(properties = [MAP_REDIS, FORM_BYTES])
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
     @Autowired lateinit var redis: StringRedisTemplate
     @MockitoSpyBean lateinit var seatMapRedis: SeatMapRedis
@@ -171,16 +175,19 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
     private fun failures(op: String) = meters.find(M_REDIS_FAILURES).tags("op", op).counter()?.count() ?: 0.0
 
     @Test
-    fun `Redis 값 = 세대 · 읽기 시작 시각 · gzip base64 — objects 키는 쓰지 않는다 · 적중의 gzip은 그 바이트 그대로`() {
+    fun `Redis 값 = 세대 · 읽기 시작 시각 · gzip · 길이 · CRC32 · base64 — objects 키는 쓰지 않는다 · 적중의 gzip은 그 바이트 그대로`() {
         val (a) = seats(1)
         val failures0 = failures("get") + failures("put")
         val plain = mapRaw().contentAsByteArray
         val raw = assertNotNull(redis.opsForValue().get(key()))
-        val parts = raw.split(' ')
-        assertEquals(3, parts.size, raw)
+        val parts = raw.split(' ', limit = 6)
+        assertEquals(6, parts.size, raw)
         assertEquals("0", parts[0], "초기화 세대(없으면 0)")
         assertEquals(clock.instant().toString(), parts[1], "읽기 시작 시각")
-        val stored = Base64.getDecoder().decode(parts[2])
+        assertEquals("gzip", parts[2], "담은 형태(기본 gzip)")
+        val stored = Base64.getDecoder().decode(parts[5])
+        assertEquals(stored.size.toString(), parts[3], "본문 바이트 수")
+        assertEquals(java.util.zip.CRC32().apply { update(stored) }.value.toString(16), parts[4], "본문 CRC32")
         assertContentEquals(plain, gunzipOnce(stored))
         assertFalse(redis.hasKey("${SeatMapView.REDIS_KEY_PREFIX}$s"), "objects 키는 없다")
         val hit = requests("redis", "cache")
@@ -194,9 +201,21 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
     }
 
     @Test
-    fun `읽을 수 없는 값(형식 · base64 · gzip 아님 · objects JSON)은 get 실패로 세고 DB로 200`() {
+    fun `읽을 수 없는 값(형식 · 형태 · base64 · 길이 · CRC32 · objects JSON)은 get 실패로 세고 DB로 200`() {
         val (a) = seats(1)
-        val bad = listOf("x", "0 ${clock.instant()} !!!", "0 ${clock.instant()} ${Base64.getEncoder().encodeToString("[]".toByteArray())}", """{"readAt":"${clock.instant()}","epoch":0,"seats":[]}""")
+        val now = clock.instant()
+        val json = "[]".toByteArray()
+        val crc = java.util.zip.CRC32().apply { update(json) }.value.toString(16)
+        val bad = listOf(
+            "x",
+            "0 $now !!!",
+            "0 $now gzip 2 $crc !!!",
+            "0 $now brotli 2 $crc []",
+            "0 $now identity 3 $crc []",
+            "0 $now identity 2 0 []",
+            "0 $now identity two $crc []",
+            """{"readAt":"$now","epoch":0,"seats":[]}""",
+        )
         for (v in bad) {
             redis.opsForValue().set(key(), v)
             val get0 = failures("get")

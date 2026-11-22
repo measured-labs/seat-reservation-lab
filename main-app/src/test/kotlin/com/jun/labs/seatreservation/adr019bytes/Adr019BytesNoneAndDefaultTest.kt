@@ -33,6 +33,7 @@ private fun Adr019BytesBase.assertSameAsObjectsRaw(acceptEncoding: String?, sche
 /*
  * §1 — none × bytes는 담을 캐시가 없어 효과가 없다: 응답 · 지표가 objects와 같다(기동은 된다).
  * 응답 압축 끔 컨텍스트에서 같은 압축 끔 objects 기준 앱과 대조한다 — Accept-Encoding: gzip을 보내도 objects처럼 압축 없이 답한다.
+ * 담는 형태(bytes-encoding)가 gzip(기본)이든 identity든 같다.
  */
 @SpringBootTest(
     webEnvironment = RANDOM_PORT,
@@ -42,7 +43,20 @@ private fun Adr019BytesBase.assertSameAsObjectsRaw(acceptEncoding: String?, sche
     ],
 )
 @Import(TestcontainersConfiguration::class, IntegrationTest.ClockConfig::class)
-class Adr019BytesNoneTest : Adr019BytesBase() {
+class Adr019BytesNoneTest : Adr019BytesNoneBase()
+
+/** none × bytes × identity를 담음 × 응답 압축 끔 — 효과 없음(§1). */
+@SpringBootTest(
+    webEnvironment = RANDOM_PORT,
+    properties = [
+        B_SCHED_OFF, B_COMP_SCHED_OFF, PIN_A_OFF, PIN_C_OFF, PIN_CLEANUP_OFF, PIN_INC_OFF, PIN_METHOD_NONE, PIN_SAFETY_OFF, PIN_SHAPE_ONE_SHOT,
+        PIN_FLYWAY_BASE, P19_NONE, F_BYTES, E_IDENTITY, COMPRESSION_OFF,
+    ],
+)
+@Import(TestcontainersConfiguration::class, IntegrationTest.ClockConfig::class)
+class Adr019BytesNoneIdentityTest : Adr019BytesNoneBase()
+
+abstract class Adr019BytesNoneBase : Adr019BytesBase() {
 
     @Test
     fun `§1 none × bytes — 응답이 objects와 같다(gzip 요청 · plain 요청 · 404 · 0석) · 지표는 매번 db · cache 0 · mode none`() {

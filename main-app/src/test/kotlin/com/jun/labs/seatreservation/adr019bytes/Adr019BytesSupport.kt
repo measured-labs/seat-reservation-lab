@@ -18,6 +18,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ApplicationContext
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.http.MediaType
+import org.springframework.util.unit.DataSize
 import org.testcontainers.containers.PostgreSQLContainer
 import java.io.ByteArrayInputStream
 import java.net.URI
@@ -35,9 +36,11 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /*
- * ADR-019 task 02a-blind — 바이트 캐시 손잡이 `seat.seat-map.cache-form` 계약 테스트 공용 장치(구현 미열람 · 기준 db47b8ea3).
- * 계약 = docs/plans/2026-11-22/adr-019-measurement/test-contract-bytes.md(§1 설정 · §2 HTTP · §3 캐시 동작) + 같은 폴더 requirement-spec Q/A 13 · M7
+ * ADR-019 task 02a-blind — 바이트 캐시 손잡이 `seat.seat-map.cache-form` · `seat.seat-map.bytes-encoding` 계약 테스트 공용 장치
+ * (구현 미열람 · 1차 기준 db47b8ea3 · 2차 기준 2f1a86287 — 재합의 2).
+ * 계약 = docs/plans/2026-11-22/adr-019-measurement/test-contract-bytes.md(§1 설정 · §2 HTTP · §3 캐시 동작) + 같은 폴더 requirement-spec Q/A 13 · 15 · M7
  *      + 1단계 계약(adr-019-seat-map-query/requirement-spec §2 · test-contract.md).
+ * 담는 형태(bytes-encoding)는 하나다(Q/A 15) — 기대 Content-Encoding은 [Adr019BytesBase.expectGzip]이 (요청 · 담는 형태 · 응답 압축 설정)으로 정한다.
  *
  * '같은 상태의 objects 응답'(§2 · M7)의 기준은 [ObjectsOracle] — 같은 DB(이 컨텍스트의 PostgreSQL 컨테이너)를 보는 두 번째 앱을
  * 캐시 없음(mode none) · cache-form objects · 응답 압축 끔으로 띄워, Accept-Encoding 없이 받은 본문 바이트다(캐시가 없어 늘 지금 DB 상태).
@@ -49,6 +52,9 @@ import kotlin.test.fail
 const val CACHE_FORM_KEY = "seat.seat-map.cache-form"
 const val F_BYTES = "$CACHE_FORM_KEY=bytes"
 const val F_OBJECTS = "$CACHE_FORM_KEY=objects"
+const val BYTES_ENCODING_KEY = "seat.seat-map.bytes-encoding"
+const val E_GZIP = "$BYTES_ENCODING_KEY=gzip"
+const val E_IDENTITY = "$BYTES_ENCODING_KEY=identity"
 const val COMPRESSION_ON = "server.compression.enabled=true"
 const val COMPRESSION_OFF = "server.compression.enabled=false"
 
@@ -93,9 +99,10 @@ fun assertSameBytes(expected: ByteArray, actual: ByteArray, why: String) {
 
 private val HTTP: HttpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
 
-fun rawGet(port: Int, path: String, acceptEncoding: String? = null): RawHttp {
+fun rawGet(port: Int, path: String, acceptEncoding: String? = null, accept: String? = null): RawHttp {
     val b = HttpRequest.newBuilder(URI.create("http://localhost:$port$path")).timeout(Duration.ofSeconds(60)).GET()
     if (acceptEncoding != null) b.header("Accept-Encoding", acceptEncoding)
+    if (accept != null) b.header("Accept", accept)
     val r = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofByteArray())
     return RawHttp(r.statusCode(), r.headers(), r.body())
 }
@@ -169,8 +176,38 @@ abstract class Adr019BytesBase : Adr019Base() {
         return r.body
     }
 
-    /** objects 기준 앱의 지금 응답(상태 · 헤더 · 바이트) — 404 · none 대조용 */
-    fun objectsRaw(scheduleId: Long = s, acceptEncoding: String? = null): RawHttp = rawGet(oraclePort, mapPath(scheduleId), acceptEncoding)
+    /** objects 기준 앱의 지금 응답(상태 · 헤더 · 바이트) — 404 · 406 · none 대조용 */
+    fun objectsRaw(scheduleId: Long = s, acceptEncoding: String? = null, accept: String? = null): RawHttp =
+        rawGet(oraclePort, mapPath(scheduleId), acceptEncoding, accept)
+
+    /** 이 앱의 맵 GET — Accept 헤더까지(406 시험) */
+    fun getMapAccept(accept: String, acceptEncoding: String? = null, scheduleId: Long = s): RawHttp =
+        rawGet(port, mapPath(scheduleId), acceptEncoding, accept)
+
+    /** 이 컨텍스트가 담는 형태(§1 — 키가 없으면 기본 gzip) */
+    val storedEncoding: String get() = (env.getProperty(BYTES_ENCODING_KEY) ?: "gzip").trim().lowercase()
+
+    /** 이 컨텍스트의 서버 응답 압축(`server.compression.enabled` — 없으면 끔) */
+    val compressionOn: Boolean get() = env.getProperty("server.compression.enabled", Boolean::class.java, false)
+
+    /** 응답 압축의 최소 크기(Spring Boot 기본 2KB) — identity를 담고 압축 켬일 때, 이보다 작은 본문은 압축 여부를 서버 설정에 맡긴다 */
+    private val compressionMinBytes: Long get() =
+        env.getProperty("server.compression.min-response-size")?.let { DataSize.parse(it).toBytes() } ?: 2048L
+
+    /**
+     * 기대 Content-Encoding(test-contract-bytes §1 · §2 — 재합의 2):
+     * - 요청이 gzip을 받지 않음 → 압축 없음(false) — gzip을 담았어도 풀어서 낸다.
+     * - gzip을 받는 요청 + gzip을 담음 → gzip(true) — 응답 압축 켬 · 끔 무관.
+     * - gzip을 받는 요청 + identity를 담음 → 응답 압축 설정을 따른다: 끔 = false · 켬 = true(한 겹).
+     *   단 켬이어도 최소 크기보다 작은 본문은 서버 설정(min-response-size)이 정하므로 null(어느 쪽이든 — 그래도 gzip이면 한 겹이어야 한다).
+     */
+    fun expectGzip(gzipRequested: Boolean, jsonSize: Int): Boolean? = when {
+        !gzipRequested -> false
+        storedEncoding == "gzip" -> true
+        !compressionOn -> false
+        jsonSize >= compressionMinBytes -> true
+        else -> null
+    }
 
     fun assertJsonContentType(r: RawHttp, why: String) {
         val ct = assertNotNull(r.contentType, "$why — Content-Type이 있다: $r")
@@ -178,21 +215,25 @@ abstract class Adr019BytesBase : Adr019Base() {
     }
 
     /**
-     * §2 규칙 — 200 · application/json · 요청이 gzip을 받으면 Content-Encoding gzip이고 한 번 풀면(두 번 압축 없음) [expected]와 바이트 같음,
-     * 받지 않으면 압축 없는 본문이 [expected]와 바이트 같음.
+     * §2 규칙 — 200 · application/json · 기대 Content-Encoding([expectGzip])이 gzip이면 Content-Encoding gzip이고 한 번 풀면(두 번 압축 없음)
+     * [expected]와 바이트 같음, 아니면 압축 없는 본문이 [expected]와 바이트 같음. 기대가 '어느 쪽이든'이면 받은 Content-Encoding대로 본다.
      */
     fun assertBytesResponse(r: RawHttp, gzipRequested: Boolean, expected: ByteArray, why: String) {
         assertEquals(200, r.status, "$why — 200: $r")
         assertJsonContentType(r, why)
-        if (gzipRequested) {
-            assertTrue(r.isGzipEncoded, "$why — Accept-Encoding: gzip → Content-Encoding: gzip(§2): $r")
+        val want = expectGzip(gzipRequested, expected.size)
+        val ctx = "담는 형태 $storedEncoding · 응답 압축 ${if (compressionOn) "켬" else "끔"} · 요청 ${if (gzipRequested) "gzip 받음" else "gzip 안 받음"}"
+        if (want == true || (want == null && r.isGzipEncoded)) {
+            assertTrue(r.isGzipEncoded, "$why — $ctx → Content-Encoding: gzip(§1 · §2): $r")
             assertTrue(isGzipMagic(r.body), "$why — Content-Encoding gzip이면 본문이 gzip 스트림이다: $r")
-            val once = gunzip(r.body)
+            val once = runCatching { gunzip(r.body) }.getOrElse {
+                fail("$why — Content-Encoding gzip 본문이 온전한 gzip이 아니다(깨진 본문을 그대로 냈다 — §3 · 리뷰 B1): $it · body ${r.body.size}B")
+            }
             assertFalse(isGzipMagic(once), "$why — 한 번 풀면 JSON이다(이중 압축 없음 — §2 · M7): ${preview(once, 40)}")
             assertSameBytes(expected, once, "$why(gzip을 한 번 푼 본문)")
         } else {
             val ce = r.contentEncoding
-            assertTrue(ce == null || ce.trim().equals("identity", ignoreCase = true), "$why — Accept-Encoding 없음 → 압축 없음(§2): $r")
+            assertTrue(ce == null || ce.trim().equals("identity", ignoreCase = true), "$why — $ctx → 압축 없음(§1 · §2): $r")
             assertFalse(isGzipMagic(r.body), "$why — 압축 없는 JSON이다: $r")
             assertSameBytes(expected, r.body, "$why(압축 없는 본문)")
         }
@@ -206,7 +247,8 @@ abstract class Adr019BytesBase : Adr019Base() {
     }
 
     /**
-     * 캐시 모드에서 회차 맵을 캐시에 올리고 두 형태(JSON · gzip)를 다 확인한다 — 마지막 두 GET(gzip · plain)은 `source=cache`여야 한다.
+     * 캐시 모드에서 회차 맵을 캐시에 올리고 두 요청 형태(gzip 받음 · 안 받음)를 다 확인한다 — 마지막 두 GET(gzip · plain)은 `source=cache`여야 한다
+     * (담는 형태는 하나지만 다른 형태 요청은 그때 변환한다 — §1 · 지표는 objects와 같은 규칙이라 변환해도 cache).
      * 반환 = 그때의 objects 바이트(캐시에 들어간 맵).
      */
     fun primeBoth(scheduleId: Long = s, why: String = "캐시 준비"): ByteArray {
@@ -215,7 +257,7 @@ abstract class Adr019BytesBase : Adr019Base() {
         val c0 = requests("cache")
         assertGet(true, "$why 2(gzip)", scheduleId, o)
         assertGet(false, "$why 3(plain)", scheduleId, o)
-        assertEquals(c0 + 2, requests("cache"), "$why — 맵을 한 번 읽은 뒤의 gzip · plain GET은 캐시에서 답한다(source=cache · 형태 둘을 한 번에 담음 — §1)")
+        assertEquals(c0 + 2, requests("cache"), "$why — 맵을 한 번 읽은 뒤의 gzip · plain GET은 캐시에서 답한다(source=cache · 다른 형태 요청은 담은 형태에서 변환 — §1)")
         return o
     }
 

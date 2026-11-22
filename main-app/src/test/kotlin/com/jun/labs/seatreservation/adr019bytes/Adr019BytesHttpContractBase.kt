@@ -8,7 +8,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /*
- * test-contract-bytes §2 HTTP · §3 지표 — bytes 형태(ttl · redis · event)가 같은 테스트를 돈다. 하위 클래스가 모드 · 압축(켬 · 끔)을 준다.
+ * test-contract-bytes §2 HTTP · §3 지표 · 406 — bytes 형태(ttl · redis · event)가 같은 테스트를 돈다.
+ * 하위 클래스가 모드 · 담는 형태(bytes-encoding gzip 기본 · identity) · 압축(켬 · 끔)을 준다 — 기대 Content-Encoding은 Adr019BytesBase.expectGzip.
  * 모든 GET은 실제 포트로, 받은 바이트 그대로 본다. 기준 = 같은 DB의 objects 응답(ObjectsOracle).
  * 데이터는 첫 GET 전에 다 만든다 — 캐시 낡음과 무관하게 '같은 상태'를 비교한다.
  */
@@ -44,7 +45,28 @@ abstract class Adr019BytesHttpContractBase : Adr019BytesBase() {
         val g2 = assertGet(true, "4 gzip", expected = o)
         assertEquals(c0 + 3, requests("cache"), "읽은 뒤 GET 셋은 캐시(source=cache)")
         assertEquals(db0 + 1, requests("db"))
-        assertTrue(g1.body.contentEquals(g2.body), "캐시가 담은 gzip 바이트를 그대로 낸다(Q/A 13 — 적중마다 같은 gzip 바이트)")
+        if (storedEncoding == "gzip") {
+            assertTrue(g1.body.contentEquals(g2.body), "gzip을 담으면 담은 gzip 바이트를 그대로 낸다(Q/A 13 · 15 — 적중마다 같은 gzip 바이트)")
+        }
+    }
+
+    @Test
+    fun `§3 B5 — Accept가 JSON을 받지 않으면(text_html) objects와 같게 406 · 캐시 미스 · 적중 · gzip 요청 · plain 모두 · JSON을 받는 Accept는 200`() {
+        mixedMap(25)
+        assertEquals(406, objectsRaw(accept = "text/html").status, "자기 점검 — objects 기준 앱도 Accept: text/html에 406")
+        val db0 = requests("db")
+        assertEquals(406, getMapAccept("text/html", ACCEPT_GZIP).status, "캐시 미스 · gzip 요청 · Accept: text/html → 406(§3 · 리뷰 B5)")
+        assertEquals(406, getMapAccept("text/html").status, "캐시 미스 · plain · Accept: text/html → 406")
+        val o = primeBoth(why = "406 뒤 적재")
+        assertTrue(requests("db") >= db0 + 1, "자기 점검 — 적재에서 DB를 읽었다")
+        for (ae in listOf(ACCEPT_GZIP, null)) {
+            val r = getMapAccept("text/html", ae)
+            assertEquals(406, r.status, "캐시 적중 뒤 · Accept-Encoding=$ae · Accept: text/html → 406(objects와 같음): $r")
+        }
+        for (accept in listOf("application/json", "*/*", "application/json, text/html;q=0.5")) {
+            assertBytesResponse(getMapAccept(accept, ACCEPT_GZIP), true, o, "Accept: $accept · gzip")
+            assertBytesResponse(getMapAccept(accept), false, o, "Accept: $accept · plain")
+        }
     }
 
     @Test
@@ -57,7 +79,7 @@ abstract class Adr019BytesHttpContractBase : Adr019BytesBase() {
         assertGet(false, "2 plain", expected = o)
         assertGet(true, "3 gzip", expected = o)
         assertEquals(db0 + 1, requests("db"), "DB는 처음 한 번")
-        assertEquals(c0 + 2, requests("cache"), "두 형태를 한 번에 담는다(§1 — JSON 하나 · gzip 하나)")
+        assertEquals(c0 + 2, requests("cache"), "담은 형태 하나에서 다른 요청 형태도 캐시로 답한다(§1 — 그때 변환)")
     }
 
     @Test

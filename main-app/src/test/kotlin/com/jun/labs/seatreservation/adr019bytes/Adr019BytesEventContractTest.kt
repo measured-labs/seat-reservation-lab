@@ -29,8 +29,8 @@ import kotlin.test.assertTrue
 
 /*
  * test-contract-bytes §3 — event × bytes의 무효화(쓰기 경로 커밋 뒤) · 세대 번호(무효화와 적재의 경합)는 objects와 같다.
- * 캐시가 두 형태(JSON · gzip)를 담으므로, 무효화 뒤에는 **두 형태 모두** 새 바이트여야 한다(어느 형태를 먼저 묻든).
- * 경로마다 먼저 [primeBoth]로 두 형태를 캐시에 올린다(source=cache 확인) — 무효화가 없으면 옛 바이트가 나와 실패한다.
+ * 캐시는 한 형태(bytes-encoding)를 담고 다른 요청 형태는 그때 변환하므로(재합의 2 Q/A 15), 무효화 뒤에는 **두 요청 형태 모두** 새 바이트여야 한다(어느 형태를 먼저 묻든).
+ * 경로마다 먼저 [primeBoth]로 두 요청 형태를 캐시에서 답하게 한다(source=cache 확인) — 무효화가 없으면 옛 바이트가 나와 실패한다.
  */
 abstract class Adr019BytesEventContractBase : Adr019BytesHttpContractBase() {
 
@@ -121,7 +121,8 @@ abstract class Adr019BytesEventContractBase : Adr019BytesHttpContractBase() {
 
             val old = slowGet.get(30, TimeUnit.SECONDS)
             assertEquals(200, old.status, "멈췄던 조회도 200: $old")
-            assertTrue(old.isGzipEncoded, "멈췄던 조회도 §2 규칙(gzip): $old")
+            // §2 규칙(담는 형태 · 응답 압축 조건별 Content-Encoding · 한 겹 · application/json) — 본문은 경합 시점 값이라 자기 본문(한 번 푼 것)과 대조
+            assertBytesResponse(old, true, runCatching { old.decodedOnce() }.getOrDefault(old.body), "멈췄던 조회도 §2 규칙")
         } finally {
             release.countDown()
             SeatMapHooks.afterDbRead(null)
@@ -155,3 +156,25 @@ class Adr019BytesEventCompressionOnTest : Adr019BytesEventContractBase()
 )
 @Import(TestcontainersConfiguration::class, IntegrationTest.ClockConfig::class)
 class Adr019BytesEventCompressionOffTest : Adr019BytesEventContractBase()
+
+/** event × bytes × identity를 담음 × 응답 압축 켬(재합의 2 Q/A 15). */
+@SpringBootTest(
+    webEnvironment = RANDOM_PORT,
+    properties = [
+        B_SCHED_OFF, B_COMP_SCHED_OFF, PIN_A_OFF, PIN_C_OFF, PIN_CLEANUP_OFF, PIN_INC_OFF, PIN_METHOD_NONE, PIN_SAFETY_OFF, PIN_SHAPE_ONE_SHOT,
+        PIN_FLYWAY_BASE, P19_EVENT, F_BYTES, E_IDENTITY, COMPRESSION_ON,
+    ],
+)
+@Import(TestcontainersConfiguration::class, IntegrationTest.ClockConfig::class)
+class Adr019BytesEventIdentityCompressionOnTest : Adr019BytesEventContractBase()
+
+/** event × bytes × identity를 담음 × 응답 압축 끔. */
+@SpringBootTest(
+    webEnvironment = RANDOM_PORT,
+    properties = [
+        B_SCHED_OFF, B_COMP_SCHED_OFF, PIN_A_OFF, PIN_C_OFF, PIN_CLEANUP_OFF, PIN_INC_OFF, PIN_METHOD_NONE, PIN_SAFETY_OFF, PIN_SHAPE_ONE_SHOT,
+        PIN_FLYWAY_BASE, P19_EVENT, F_BYTES, E_IDENTITY, COMPRESSION_OFF,
+    ],
+)
+@Import(TestcontainersConfiguration::class, IntegrationTest.ClockConfig::class)
+class Adr019BytesEventIdentityCompressionOffTest : Adr019BytesEventContractBase()

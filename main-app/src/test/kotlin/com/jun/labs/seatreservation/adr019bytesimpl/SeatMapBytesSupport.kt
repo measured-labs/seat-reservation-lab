@@ -14,6 +14,8 @@ import kotlin.test.assertFalse
 // ADR-019 task 02a 바이트 캐시 구현 시험 공용. 키 이름은 test-contract-bytes.md §1.
 const val FORM_BYTES = "seat.seat-map.cache-form=bytes"
 const val FORM_OBJECTS = "seat.seat-map.cache-form=objects"
+const val ENCODING_IDENTITY = "seat.seat-map.bytes-encoding=identity"
+const val ENCODING_GZIP = "seat.seat-map.bytes-encoding=gzip"
 const val COMPRESSION_ON = "server.compression.enabled=true"
 const val COMPRESSION_OFF = "server.compression.enabled=false"
 
