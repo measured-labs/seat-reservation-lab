@@ -1,0 +1,30 @@
+# 테스트 계약 — ADR-019 바이트 캐시 손잡이 (task 02a · 구현 워커 · blind 워커 공통)
+
+> 정본: 이 작업의 `requirement-spec.md` Q/A 13 · M7, 그리고 1단계 계약(`docs/plans/2026-11-22/adr-019-seat-map-query/requirement-spec.md` §2 S1~S9 · S4′ · `test-contract.md`). 여기서는 바이트 캐시가 더하는 시험 접점만 정한다. 1단계 계약의 설정 · HTTP · 지표 · 시험용 훅 · 무효화 경로는 그대로다.
+
+## 1. 설정 옵션
+
+| 키 | 값 | 기본 |
+|---|---|---|
+| `seat.seat-map.cache-form` | `objects` · `bytes` | `objects` |
+
+- `objects` = 1단계 그대로(캐시가 좌석 목록을 담고 응답마다 직렬화).
+- `bytes` = 캐시가 맵을 DB에서 읽은 그 순간 만든 응답 바이트(JSON 하나, gzip 하나)를 담는다. ttl · redis · event 세 모드에 적용된다. `none`에서는 담을 캐시가 없어 효과가 없다(응답 · 지표가 objects와 같다 — 기동은 된다).
+
+## 2. HTTP (`GET /api/schedules/{scheduleId}/seats`)
+
+- 응답 JSON의 모양 · 순서 · 값은 1단계 계약 §2 그대로다(필드 5개 · `seatId` 오름차순). `bytes`의 응답 본문(gzip이면 푼 것)은 같은 시점 `objects` 응답과 **바이트 단위로 같다**.
+- 요청에 `Accept-Encoding: gzip`이 있으면 `Content-Encoding: gzip`으로 답하고, 본문을 한 번 풀면 위 JSON이다(두 번 압축되지 않는다). 없으면 압축 없는 JSON이다. `Content-Type`은 `application/json`이다.
+- 위 두 줄은 `server.compression.enabled`가 켜져 있을 때와 꺼져 있을 때 모두 성립한다.
+- 404(회차 없음 · 본문 `code` = `SEAT_NOT_FOUND`) · 0석 회차 `[]`는 1단계와 같다.
+
+## 3. 캐시 동작
+
+- 무효화(event — 쓰기 경로 커밋 뒤) · 세대 번호(무효화와 적재의 경합) · TTL(앱 `Clock` 기준 · 읽기 시작 시각부터) · Redis 초기화 세대 · Redis 실패 격리(DB로 200 + `seat.seatmap.redis.failures`) · loadtest 초기화의 전체 비움은 `objects`와 같다. 1단계 시험용 훅 `SeatMapTestHooks.afterDbRead`도 같은 자리(DB 읽기 직후 · 적재 전)에서 불린다.
+- 지표 `seat.seatmap.requests`(`mode`, `source`) · `seat.seatmap.age`는 `objects`와 같은 규칙으로 센다.
+- SSE 푸시(`/seats/stream`)의 snapshot · change는 캐시 형태와 무관하다.
+
+## 4. 파일 경계
+
+- **구현 워커**: `main-app/src/main/**` · `main-app/src/test/kotlin/com/jun/labs/seatreservation/adr019bytesimpl/**` · 기존 시험은 바꾸지 않는다(바꿔야 하면 멈추고 보고). `adr019bytes/`(blind)는 열지 않는다.
+- **blind 워커**: `main-app/src/test/kotlin/com/jun/labs/seatreservation/adr019bytes/**`만 쓴다. `main-app/src/main/**`(단 `src/main/resources/application.yml`은 읽어도 된다) · `adr019bytesimpl/**` · `adr019impl/**`은 열지 않는다. 그 밖의 기존 시험 코드(`adr019/` 포함)와 지원 코드는 읽어도 된다.
