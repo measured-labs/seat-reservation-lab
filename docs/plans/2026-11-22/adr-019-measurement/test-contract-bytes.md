@@ -23,6 +23,7 @@
 
 - Redis 키: objects = `seatmap:{회차}`(1단계) · bytes = `seatmap-bytes:{회차}`(값에 초기화 세대 · 읽기 시작 시각 · 담은 형태 · 본문 — 형식은 구현 세부). Redis 값이 손상됐으면(형식 · 길이 · 무결성 검사 실패) 캐시 적중으로 쓰지 않고 `seat.seatmap.redis.failures{op=get}`을 올린 뒤 DB로 200 — 손상된 본문을 그대로 내지 않는다(리뷰 B1).
 - `Accept`가 JSON을 받지 않는 요청(`Accept: text/html` 등)은 objects와 같게 406이다(리뷰 B5).
+- `Accept`의 협상 결과(상태 코드 · `Content-Type`)는 어떤 `Accept`에서도 objects와 같다 — JSON 계열 구조 접미사 타입(`application/problem+json` · `application/vnd.x+json` 등)만 받는 요청은 objects처럼 200이고 `Content-Type`은 objects가 고르는 그 타입이다(§2의 `application/json`은 그 밖의 요청 · 리뷰 O1 — 2026-11-23). 이때도 bytes는 자기 형태 하나만 담는다(좌석 목록 캐시를 따로 채우지 않는다).
 
 - 무효화(event — 쓰기 경로 커밋 뒤) · 세대 번호(무효화와 적재의 경합) · TTL(앱 `Clock` 기준 · 읽기 시작 시각부터) · Redis 초기화 세대 · Redis 실패 격리(DB로 200 + `seat.seatmap.redis.failures`) · loadtest 초기화의 전체 비움은 `objects`와 같다. 1단계 시험용 훅 `SeatMapTestHooks.afterDbRead`도 같은 자리(DB 읽기 직후 · 적재 전)에서 불린다.
 - 지표 `seat.seatmap.requests`(`mode`, `source`) · `seat.seatmap.age`는 `objects`와 같은 규칙으로 센다.

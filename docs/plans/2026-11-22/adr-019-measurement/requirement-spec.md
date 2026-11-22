@@ -28,7 +28,7 @@
 - 재합의 2(2026-11-22 · task 02a 리뷰 루프 1 중 — `decisions.md`):
   - 발단: 리뷰가 Redis bytes 값에 gzip만 있어 Q/A 13('JSON 하나, gzip 하나')과 다름을 지적 → 사용자 "1번(gzip만)이 베스트인데 캐시로도 굳이 json 형태로 저장할 이유가 있나" → 사용자 "압축을 통해 시간을 줄인 비용과 다시 압축을 풀고 하는데 걸리는 시간에 대한 비교도 필요한거 아니야? 결국 줄인것과 시간의 트레이드오프를 봐야하는 자리" .
   14. 전송 형태 축 = **바이트 캐시에서만 두 형태**: none과 bytes 5방식(ttl 1 · 5초 · redis 1 · 5초 · event)을 gzip · 비압축(identity) 두 전송 형태로, objects 5방식은 gzip 하나로 → **17방식**. Q/A 2(모든 셀 압축 켬)를 바꾼다 — 비압축 셀은 응답 압축을 끄고 k6도 gzip을 요청하지 않는다.
-  15. 담는 것 = **그 셀의 전송 형태 하나만**(앱 메모리 · Redis 모두): 새 손잡이 `seat.seat-map.bytes-encoding` = `gzip` | `identity`(bytes일 때만 · 기본 gzip). 요청이 다른 형태를 바라면 그때 변환한다. Q/A 13의 'JSON 하나, gzip 하나'를 '그 형태 하나'로 바꾼다.
+  15. 담는 것 = **그 셀의 전송 형태 하나만**(앱 메모리 · Redis 모두): 새 손잡이 `seat.seat-map.bytes-encoding` = `gzip` | `identity`(bytes일 때만 · 기본 gzip). 요청이 다른 형태를 바라면 그때 변환한다(identity를 담고 gzip을 받는 요청의 변환 = 응답 압축 설정을 따름 — 2026-11-22 정정 · test-contract-bytes §1 · §2 · 리뷰 O2). Q/A 13의 'JSON 하나, gzip 하나'를 '그 형태 하나'로 바꾼다.
   16. 클라이언트 쪽 지표를 더한다: 요청부터 마지막 바이트까지 · 압축 해제 · JSON 파싱 시간(k6에서 따로 잼) · 응답 바이트 수 — 한계 판정과 비교에 '클라이언트가 맵을 쓸 수 있게 되기까지의 시간'을 넣는다(값은 측정 전 고정 커밋에서).
   17. 시간 = **상한 없음**(사용자 "시간은 오래걸려도 될 꺼 같아. 확실한 데이터를 위한 시간이잖아?"): Q/A 8의 '12시간 안'을 없앤다. 반복 3회 · 계단은 줄이지 않는다. dry-run 예상 시간을 보고하고 캠페인은 단계마다 확인 · 필요하면 날을 나눈다.
 
@@ -51,7 +51,7 @@ seat-reservation-lab에 바이트 캐시 손잡이 `seat.seat-map.cache-form`(ob
 - M8 비교 지표 주의: 서버 지표 `seat.seatmap.age`는 형태 사이 비교에 쓰지 않는다(bytes 미스는 직렬화 · 압축 시간이 들어가 objects와 체계적으로 다름 — 리뷰 B6) · 화면 나이는 M5의 클라이언트 표본으로만 비교한다.
 - M5 화면 나이의 기준: 좌석 단위 늦음 = (맵 응답 수신 시각) − (그 좌석이 응답이 보여 준 값과 다른 값으로 바뀐 커밋 시각). 바뀐 시각은 k6가 남긴 쓰기 결과(성공 응답 시각 — 커밋보다 늦다는 한계를 적음)와 DB 기록으로 정한다. 표본 비율 · 방법은 측정 전 고정.
 - M6 기본값 무변경: 이 작업은 ADR 결정까지다. `application.yml` 기본값(조회 none · 압축 없음)은 바꾸지 않는다.
-- M7 바이트 캐시(Q/A 13 · 15): bytes는 그 셀의 전송 형태(bytes-encoding) 하나만 앱 메모리 · Redis에 담는다 · 요청이 다른 형태를 바라면 그때 변환한다 · bytes 형태의 응답 본문은 같은 맵의 objects 형태 응답과 바이트 단위로 같은 JSON이다(gzip이면 풀었을 때 같음) · Content-Encoding은 요청의 Accept-Encoding을 따른다 · 무효화 · 세대 번호 · TTL · Redis 실패 격리 · 초기화(S3 · S4 · S4′ · S6)는 objects와 같다 · gzip을 이중으로 걸지 않는다.
+- M7 바이트 캐시(Q/A 13 · 15): bytes는 그 셀의 전송 형태(bytes-encoding) 하나만 앱 메모리 · Redis에 담는다 · 요청이 다른 형태를 바라면 그때 변환한다 · bytes 형태의 응답 본문은 같은 맵의 objects 형태 응답과 바이트 단위로 같은 JSON이다(gzip이면 풀었을 때 같음) · Content-Encoding은 요청의 Accept-Encoding을 따른다 · 무효화 · 세대 번호 · TTL · Redis 실패 격리 · 초기화(S3 · S4 · S4′ · S6)는 objects와 같다 · gzip을 이중으로 걸지 않는다. 정정(2026-11-22 · 리뷰 O2): identity를 담았는데 gzip을 받는 요청은 Content-Encoding이 Accept-Encoding이 아니라 응답 압축 설정을 따른다(Q/A 15 '그때 변환' — test-contract-bytes §1 · §2가 정본).
 - 가로지르는 계약: 바꾸는 공유 값 = 새 손잡이 `seat.seat-map.cache-form`(기본 objects) · 측정 하네스 · 기동 인자 → 함께 맞아야 하는 곳: ADR-019 실험 결과 · 결정 절 · README 질문 5 · ADR 표 · NEXT. 압축을 기본값으로 넣자는 결론이 나면 그것도 기본값 교체 작업의 범위로 넘긴다.
 
 ## 3. 기준소스 (필수)
