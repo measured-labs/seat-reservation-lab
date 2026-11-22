@@ -204,16 +204,18 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
     fun `읽을 수 없는 값(형식 · 형태 · base64 · 길이 · CRC32 · objects JSON)은 get 실패로 세고 DB로 200`() {
         val (a) = seats(1)
         val now = clock.instant()
-        val json = "[]".toByteArray()
-        val crc = java.util.zip.CRC32().apply { update(json) }.value.toString(16)
+        // 이 인스턴스는 gzip 형태 — 형태가 맞는 값으로 길이 · CRC32 · 수치 검사를 본다(형태가 다른 값은 손상이 아닌 미스 — SeatMapBytesRedisFormMismatchTest)
+        val g = java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write("[]".toByteArray()) } }.toByteArray()
+        val crc = java.util.zip.CRC32().apply { update(g) }.value.toString(16)
+        val b64 = Base64.getEncoder().encodeToString(g)
         val bad = listOf(
             "x",
             "0 $now !!!",
-            "0 $now gzip 2 $crc !!!",
-            "0 $now brotli 2 $crc []",
-            "0 $now identity 3 $crc []",
-            "0 $now identity 2 0 []",
-            "0 $now identity two $crc []",
+            "0 $now gzip ${g.size} $crc !!!",
+            "0 $now brotli ${g.size} $crc $b64",
+            "0 $now gzip ${g.size + 1} $crc $b64",
+            "0 $now gzip ${g.size} 0 $b64",
+            "0 $now gzip two $crc $b64",
             """{"readAt":"$now","epoch":0,"seats":[]}""",
         )
         for (v in bad) {

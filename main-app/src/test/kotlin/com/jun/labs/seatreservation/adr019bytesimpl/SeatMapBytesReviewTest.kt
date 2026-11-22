@@ -89,3 +89,102 @@ class SeatMapObjectsNotAcceptableTest : SeatMapBytesBase() {
         assertEquals(406, mockMvc.get("/api/schedules/$s/seats") { header("Accept", "text/html") }.andReturn().response.status)
     }
 }
+
+/**
+ * 담은 형태가 이 인스턴스 설정과 다른 Redis 값(셀을 바꿔 다시 띄울 때 TTL 안에 남은 값) — 적중으로 쓰지 않고 미스로 본다:
+ * DB에서 지금 형태로 다시 담고 그 형태대로 답한다. 손상이 아니므로 get 실패로 세지 않는다.
+ */
+@Import(RedisTestcontainersConfiguration::class)
+@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES, ENCODING_IDENTITY, COMPRESSION_OFF])
+class SeatMapBytesRedisFormMismatchTest : SeatMapBytesBase() {
+    @Autowired lateinit var redis: StringRedisTemplate
+
+    @Test
+    fun `identity 인스턴스 — 남은 gzip 값은 미스 · gzip 요청에도 압축 없는 JSON · 값은 identity로 다시 담긴다 · 실패 지표 없음`() {
+        mixedSeats(50)
+        val json = objectsBytes(adapter, view.readDb(s))
+        val key = "${SeatMapView.REDIS_BYTES_KEY_PREFIX}$s"
+        val epoch = redis.opsForValue().get(SeatMapView.REDIS_EPOCH_KEY) ?: "0"
+        val g = java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(json) } }.toByteArray()
+        val crc = java.util.zip.CRC32().apply { update(g) }.value.toString(16)
+        redis.opsForValue().set(key, "$epoch ${clock.instant()} gzip ${g.size} $crc ${Base64.getEncoder().encodeToString(g)}")
+        val get0 = redisFailures("get")
+        val db = requests("redis", "db")
+        val r = gzipRaw()
+        assertEquals(200, r.status)
+        assertEquals(null, r.getHeader("Content-Encoding"), "identity · 압축 끔 셀은 gzip 요청에도 압축 없는 JSON")
+        assertContentEquals(json, r.contentAsByteArray)
+        assertEquals(db + 1, requests("redis", "db"), "형태가 다른 값은 미스")
+        assertEquals(get0, redisFailures("get"), "손상이 아니다 — get 실패로 세지 않는다")
+        assertEquals("identity", assertNotNull(redis.opsForValue().get(key)).split(' ')[2], "지금 형태로 다시 담는다")
+        val hit = requests("redis", "cache")
+        assertContentEquals(json, gzipRaw().contentAsByteArray)
+        assertEquals(hit + 1, requests("redis", "cache"), "다시 담은 값은 적중")
+    }
+}
+
+/**
+ * Accept 협상이 objects와 같다 — 같은 Accept 목록에 대해 상태 코드 · Content-Type · 본문(gzip이면 푼 것)이 objects와 같은 표를 지킨다.
+ * 표는 objects(SeatMapObjectsAcceptTableTest)가 지키는 것을 그대로 적었다(Content-Type은 응답 머리 문자열 그대로 비교).
+ */
+abstract class SeatMapAcceptTableCases : SeatMapBytesBase() {
+    /** 표를 다 돈 뒤 — 하위 클래스가 담은 것을 확인한다(bytes는 자기 형태 하나만) */
+    open fun afterTable() {}
+
+    /** Accept → (상태, Content-Type) */
+    private val table = listOf(
+        null to (200 to "application/json"),
+        "*/*" to (200 to "application/json"),
+        "application/json" to (200 to "application/json"),
+        "text/html" to (406 to null),
+        "text/html, application/json;q=0.9" to (200 to "application/json"),
+        "application/vnd.test+json" to (200 to "application/vnd.test+json"),
+        "application/problem+json" to (200 to "application/problem+json"),
+        "application/vnd.test+json, application/json;q=0.5" to (200 to "application/vnd.test+json"),
+        "application/json;q=0.5, application/vnd.test+json" to (200 to "application/vnd.test+json"),
+        "application/*" to (200 to "application/json"),
+    )
+
+    @Test
+    fun `Accept 표 — 상태 · Content-Type · 본문(gzip 요청 · 아닌 요청)`() {
+        mixedSeats(20)
+        val json = objectsBytes(adapter, view.readDb(s))
+        for ((accept, expected) in table) for (gzipRequest in listOf(false, true)) {
+            val r = mockMvc.get("/api/schedules/$s/seats") {
+                if (accept != null) header("Accept", accept)
+                if (gzipRequest) header("Accept-Encoding", "gzip")
+            }.andReturn().response
+            val why = "Accept=$accept gzip=$gzipRequest"
+            assertEquals(expected.first, r.status, why)
+            if (expected.first != 200) continue
+            assertEquals(expected.second, r.contentType, why)
+            val b = if (r.getHeader("Content-Encoding") == "gzip") gunzipOnce(r.contentAsByteArray) else r.contentAsByteArray
+            assertContentEquals(json, b, why)
+        }
+        afterTable()
+    }
+}
+
+@TestPropertySource(properties = [MAP_TTL, FORM_OBJECTS])
+class SeatMapObjectsAcceptTableTest : SeatMapAcceptTableCases()
+
+@TestPropertySource(properties = [MAP_TTL, FORM_BYTES])
+class SeatMapBytesAcceptTableTest : SeatMapAcceptTableCases()
+
+/** redis × 두 형태 — 어떤 Accept로 물어도 Redis에는 `seatmap-bytes:` 키 하나만(좌석 목록 키 `seatmap:`은 생기지 않는다) */
+abstract class SeatMapBytesRedisAcceptTableCases : SeatMapAcceptTableCases() {
+    @Autowired lateinit var redis: StringRedisTemplate
+
+    override fun afterTable() {
+        assertEquals(true, redis.hasKey("${SeatMapView.REDIS_BYTES_KEY_PREFIX}$s"), "bytes 키는 있다")
+        assertEquals(false, redis.hasKey("${SeatMapView.REDIS_KEY_PREFIX}$s"), "좌석 목록 키는 없다(형태 하나만 담는다)")
+    }
+}
+
+@Import(RedisTestcontainersConfiguration::class)
+@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES, ENCODING_IDENTITY])
+class SeatMapBytesRedisIdentityAcceptTableTest : SeatMapBytesRedisAcceptTableCases()
+
+@Import(RedisTestcontainersConfiguration::class)
+@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES])
+class SeatMapBytesRedisGzipAcceptTableTest : SeatMapBytesRedisAcceptTableCases()

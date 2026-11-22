@@ -165,7 +165,8 @@ class SeatMapView(
         try {
             val (raw, epochRaw) = redis.getWithEpoch(key, REDIS_EPOCH_KEY)
             current = epochRaw?.toLong() ?: 0L
-            // 읽을 수 없는 값(JSON · 시각 · base64 형식) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다)
+            // 읽을 수 없는 값(JSON · 시각 · base64 형식 · 길이 · CRC32) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다).
+            // decode가 null = 읽을 수 있지만 이 인스턴스가 쓰지 않는 값(담은 형태가 설정과 다름) — 실패가 아닌 미스
             val entry = raw?.let { form.decode(it) }
             if (entry != null && entry.epoch == current && readAt.isBefore(entry.readAt.plus(ttl))) return respond(entry.value, entry.readAt, fromCache)
         } catch (e: Exception) {
@@ -192,7 +193,8 @@ class SeatMapView(
         val keyPrefix: String,
         val make: (List<SeatMapSeat>) -> T,
         val encode: (RedisValue<T>) -> String,
-        val decode: (String) -> RedisValue<T>,
+        /** null = 손상은 아니지만 이 인스턴스가 쓰지 않는 값(미스) · 읽을 수 없는 값은 던진다(get 실패) */
+        val decode: (String) -> RedisValue<T>?,
     )
 
     /** objects: `seatmap:{회차}` = JSON `{readAt, epoch, seats}`(1단계 그대로) */
@@ -206,7 +208,8 @@ class SeatMapView(
     /**
      * bytes: `seatmap-bytes:{회차}` = `{초기화 세대} {읽기 시작 시각 ISO-8601} {gzip|identity} {본문 바이트 수} {본문 CRC32 16진} {본문}` — 공백으로 여섯 칸.
      * 본문 = 담은 형태 하나(gzip이면 base64 · identity면 JSON 문자열 그대로 — UTF-8 왕복이 바이트를 보존한다). 키를 objects와 나눈다(형태를 바꿔 다시 띄워도
-     * 남은 objects 값을 읽을 수 없는 값으로 세지 않게). 담은 형태가 이 인스턴스 설정과 달라도 그 형태대로 쓴다(응답 때 바꾼다).
+     * 남은 objects 값을 읽을 수 없는 값으로 세지 않게). 담은 형태가 이 인스턴스 설정(bytes-encoding)과 다른 값(셀을 바꿔 다시 띄울 때 TTL 안에 남은 값)은
+     * 적중으로 쓰지 않고 미스로 본다 — DB에서 지금 형태로 다시 담는다(그 셀의 전송 형태 하나만 쓴다). 손상이 아니므로 get 실패로 세지 않는다.
      * 무결성: 꺼낼 때 본문 길이와 CRC32(java.util.zip.CRC32 — 하드웨어 가속 · 압축을 풀지 않는다)를 값에 실린 것과 비교하고, 다르면 읽을 수 없는 값(get 실패 → DB)이다.
      * ponytail: CRC32는 우연한 손상(잘림 · 바이트 뒤집힘)을 막는 검사다 — 32비트 이하 연속 손상은 모두 · 그 밖의 무작위 손상은 약 1/2^32을 놓친다. 고의 변조는 막지 않는다(Redis는 신뢰 경계 안).
      */
@@ -226,6 +229,7 @@ class SeatMapView(
                 IDENTITY -> false
                 else -> throw IllegalArgumentException("좌석 맵 bytes 값의 형태를 모른다: ${parts[2]}")
             }
+            if (gzipped != gzipBodies) return@RedisForm null
             val bytes = if (gzipped) Base64.getDecoder().decode(parts[5]) else parts[5].toByteArray(Charsets.UTF_8)
             require(bytes.size == parts[3].toInt() && crc32(bytes) == parts[4].toLong(16)) { "좌석 맵 bytes 값이 손상됐다(길이 · CRC32 불일치)" }
             RedisValue(Instant.parse(parts[1]), parts[0].toLong(), SeatMapBody(bytes, gzipped))
