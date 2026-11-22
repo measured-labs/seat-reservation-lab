@@ -16,7 +16,7 @@
 
 - 응답 JSON의 모양 · 순서 · 값은 1단계 계약 §2 그대로다(필드 5개 · `seatId` 오름차순). `bytes`의 응답 본문(gzip이면 푼 것)은 같은 시점 `objects` 응답과 **바이트 단위로 같다**.
 - 요청에 `Accept-Encoding: gzip`이 있으면 `Content-Encoding: gzip`으로 답하고, 본문을 한 번 풀면 위 JSON이다(두 번 압축되지 않는다). 없으면 압축 없는 JSON이다. `Content-Type`은 `application/json`이다.
-- 위 두 줄은 `server.compression.enabled`가 켜져 있을 때와 꺼져 있을 때 모두 성립한다.
+- 위 두 줄은 `server.compression.enabled`가 켜져 있을 때와 꺼져 있을 때 모두 성립한다. 단 `bytes` + `bytes-encoding: identity`에서 gzip을 받는 요청은 §1대로 응답 압축 설정을 따른다(재합의 2 Q/A 15 — 2026-11-22 정정): 압축 끔이면 압축 없는 JSON · 압축 켬이면 Tomcat 규칙(`server.compression.min-response-size` 기본 2KB 미만 본문은 압축 없음 · 이상은 `Content-Encoding: gzip` 한 겹). 어느 쪽이든 두 번 압축되지 않고 `Content-Encoding`과 본문이 일치한다.
 - 404(회차 없음 · 본문 `code` = `SEAT_NOT_FOUND`) · 0석 회차 `[]`는 1단계와 같다.
 
 ## 3. 캐시 동작
