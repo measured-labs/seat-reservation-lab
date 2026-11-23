@@ -21,7 +21,7 @@
 
 ## 3. 캐시 동작
 
-- Redis 키: objects = `seatmap:{회차}`(1단계) · bytes = `seatmap-bytes:{회차}`(값에 초기화 세대 · 읽기 시작 시각 · 담은 형태 · 본문 — 형식은 구현 세부). Redis 값이 손상됐으면(형식 · 길이 · 무결성 검사 실패) 캐시 적중으로 쓰지 않고 `seat.seatmap.redis.failures{op=get}`을 올린 뒤 DB로 200 — 손상된 본문을 그대로 내지 않는다(리뷰 B1).
+- Redis 키: objects = `seatmap:{회차}`(1단계) · bytes = `seatmap-bytes:{회차}`(값에 초기화 세대 · 읽기 시작 시각 · 담은 형태 · 본문 — 형식은 구현 세부). Redis 값이 손상됐으면(형식 · 길이 · 무결성 검사 실패) 캐시 적중으로 쓰지 않고 `seat.seatmap.redis.failures{op=get}`을 올린 뒤 DB로 200 — 손상된 본문을 그대로 내지 않는다(리뷰 B1). '손상'은 값의 칸 형식 · 길이 · 무결성만이 아니라 **본문 내용**도 본다(2026-11-23 · 사용자 결정): 본문(gzip이면 한 번 푼 것)이 §2의 응답 JSON(필드 5개 · `seatId` 오름차순 · 중복 없음 · objects와 같은 직렬화 바이트)이 아니면 손상이다 — JSON이 아님 · 필드가 틀림 · 순서가 틀림 · gzip이 끝까지 풀리지 않음 · 꼬리 검사 실패 모두. 이 검사는 한 인스턴스가 같은 값을 처음 볼 때 한 번 하고 그 뒤 적중에서는 다시 하지 않는다(내용 검사를 통과한 값만 적중으로 쓴다).
 - `Accept`가 JSON을 받지 않는 요청(`Accept: text/html` 등)은 objects와 같게 406이다(리뷰 B5).
 - `Accept`의 협상 결과(상태 코드 · `Content-Type`)는 어떤 `Accept`에서도 objects와 같다 — JSON 계열 구조 접미사 타입(`application/problem+json` · `application/vnd.x+json` 등)만 받는 요청은 objects처럼 200이고 `Content-Type`은 objects가 고르는 그 타입이다(§2의 `application/json`은 그 밖의 요청 · 리뷰 O1 — 2026-11-23). 이때도 bytes는 자기 형태 하나만 담는다(좌석 목록 캐시를 따로 채우지 않는다).
 
