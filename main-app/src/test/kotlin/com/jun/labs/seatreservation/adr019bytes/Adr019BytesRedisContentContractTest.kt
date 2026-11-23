@@ -59,16 +59,18 @@ private fun gzipOf(b: ByteArray, salt: Int = 0): ByteArray =
 private fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
 
 /** 본문이 값 안에 놓이는 모양 — 원시 바이트 · base64 글자 */
-private enum class BodyRepr { RAW, BASE64 }
+internal enum class BodyRepr { RAW, BASE64 }
 
 /** 길이 · 무결성 칸이 무엇에 대한 것인가 — 담은 바이트(gzip이면 gzip 바이트) · 값 안의 본문 표현 · 한 번 푼 JSON */
-private enum class Basis { STORED, REPR, JSON }
+internal enum class Basis { STORED, REPR, JSON }
 
-private class IntegrityKind(val name: String, val compute: (ByteArray) -> String)
+internal class IntegrityKind(val name: String, val compute: (List<ByteArray>) -> String)
 
-private fun crc32(b: ByteArray): Long = CRC32().also { it.update(b) }.value
-private fun adler32(b: ByteArray): Long = Adler32().also { it.update(b) }.value
-private fun digestHex(alg: String, b: ByteArray): String = hex(MessageDigest.getInstance(alg).digest(b))
+/** 여러 조각을 이어 붙인 바이트의 체크섬 · 다이제스트 — 조각을 이어 붙인 사본을 만들지 않는다(큰 본문) */
+private fun crc32(parts: List<ByteArray>): Long = CRC32().also { c -> parts.forEach { c.update(it) } }.value
+private fun adler32(parts: List<ByteArray>): Long = Adler32().also { c -> parts.forEach { c.update(it) } }.value
+private fun digestHex(alg: String, parts: List<ByteArray>): String =
+    hex(MessageDigest.getInstance(alg).also { d -> parts.forEach { d.update(it) } }.digest())
 
 private val INTEGRITY_KINDS = listOf(
     IntegrityKind("crc32-hex8") { "%08x".format(crc32(it)) },
@@ -82,27 +84,76 @@ private val INTEGRITY_KINDS = listOf(
 )
 
 /**
- * Redis에서 읽은 bytes 값 하나에서 알아낸 형식 — 머리(본문 앞) · 본문 표현 · 길이 칸 · 무결성 칸.
+ * 무결성 칸이 덮는 머리의 꼴 — [of](머리 글자열, 그 안의 무결성 칸 자리) → 덮는 머리 글자열.
+ * 무결성 검사는 본문만 덮을 수도(NONE) 값의 머리 칸까지 덮을 수도 있다(test-contract-bytes §3 · 2026-11-23) — 어느 꼴인지는 구현 세부라
+ * 원래 값을 바이트 그대로 다시 만드는 꼴을 값에서 알아낸다.
+ */
+internal class HeadCover(val name: String, val of: (head: String, integrity: IntRange) -> String)
+
+/** 머리 칸 사이 구분자로 볼 글자(시각 칸 안의 '-' · ':' · '.'은 칸 안 글자로 둔다) */
+private val FIELD_SEPARATORS = Regex("[\\s|,;\\u0000]+")
+
+private fun headFields(head: String, r: IntRange): List<String> =
+    head.removeRange(r).split(FIELD_SEPARATORS).filter { it.isNotEmpty() }
+
+private val HEAD_COVERS: List<HeadCover> = buildList {
+    add(HeadCover("본문만") { _, _ -> "" })
+    add(HeadCover("무결성 칸을 뺀 머리") { h, r -> h.removeRange(r) })
+    add(HeadCover("무결성 칸 · 뒤 구분자를 뺀 머리") { h, r -> h.removeRange(r.first, minOf(r.last + 2, h.length)) })
+    add(HeadCover("무결성 칸 · 앞 구분자를 뺀 머리") { h, r -> h.removeRange(maxOf(r.first - 1, 0), r.last + 1) })
+    add(HeadCover("무결성 칸 앞 머리") { h, r -> h.substring(0, r.first) })
+    add(HeadCover("무결성 칸 앞 머리(끝 구분자 뺌)") { h, r -> h.substring(0, maxOf(r.first - 1, 0)) })
+    add(HeadCover("무결성 칸 뒤 머리") { h, r -> h.substring(r.last + 1) })
+    add(HeadCover("무결성 칸 뒤 머리(앞 구분자 뺌)") { h, r -> h.substring(minOf(r.last + 2, h.length)) })
+    for (sep in listOf("", " ", "|", "\n", ",", ":", ";", "\t", "\u0000")) {
+        val shown = sep.replace("\n", "\\n").replace("\t", "\\t").replace("\u0000", "\\0")
+        add(HeadCover("머리 칸을 '$shown'로 이음") { h, r -> headFields(h, r).joinToString(sep) })
+        if (sep.isNotEmpty()) add(HeadCover("머리 칸을 '$shown'로 이음 + 끝 '$shown'") { h, r -> headFields(h, r).joinToString(sep) + sep })
+    }
+}
+
+/** 무결성 규칙 하나 — 덮는 머리의 꼴 · 머리와 본문의 순서 · 본문 기준 · 체크섬 종류 */
+internal class IntegrityRule(val cover: HeadCover, val headFirst: Boolean, val basis: Basis, val kind: IntegrityKind) {
+    val coversHead: Boolean get() = cover !== HEAD_COVERS[0]
+
+    fun compute(head: String, integrity: IntRange, body: ByteArray): String {
+        val h = cover.of(head, integrity).toByteArray(Charsets.ISO_8859_1)
+        return kind.compute(if (headFirst) listOf(h, body) else listOf(body, h))
+    }
+
+    override fun toString(): String =
+        "${kind.name}/${basis.name}" + if (coversHead) "+${cover.name}(${if (headFirst) "머리 먼저" else "본문 먼저"})" else ""
+}
+
+private val INTEGRITY_RULES: List<Pair<HeadCover, Boolean>> =
+    listOf(HEAD_COVERS[0] to true) + HEAD_COVERS.drop(1).flatMap { listOf(it to true, it to false) }
+
+/**
+ * Redis에서 읽은 bytes 값 하나에서 알아낸 형식 — 머리(본문 앞) · 본문 표현 · 길이 칸 · 무결성 칸(그리고 무결성이 덮는 범위 — 본문만 · 머리 칸까지).
  * [encode]는 새 '담은 바이트'(gzip이면 gzip 바이트, identity면 JSON 바이트)로 머리의 길이 · 무결성 칸을 다시 계산해 넣은 값을 만든다.
  */
-private class BytesValueCodec(
-    private val head: String,
+internal class BytesValueCodec(
+    val head: String,
     private val repr: BodyRepr,
-    private val lengthRange: IntRange,
+    val lengthRange: IntRange,
     private val lengthBases: List<Basis>,
-    private val integrityRange: IntRange,
-    private val integrityRules: List<Pair<Basis, IntegrityKind>>,
+    val integrityRange: IntRange,
+    private val integrityRules: List<IntegrityRule>,
     private val upperHex: Boolean,
     val storedGzip: Boolean,
     val json: ByteArray,
     val description: String,
 ) {
     /** 길이 · 무결성 칸이 한 번 푼 JSON을 보고 만들어졌는가(그러면 풀린 크기를 모르는 본문의 칸을 다시 계산할 수 없다) */
-    val usesJsonBasis: Boolean get() = Basis.JSON in lengthBases || integrityRules.any { it.first == Basis.JSON }
+    val usesJsonBasis: Boolean get() = Basis.JSON in lengthBases || integrityRules.any { it.basis == Basis.JSON }
+
+    /** 무결성 칸이 머리 칸까지 덮는가 */
+    val integrityCoversHead: Boolean get() = integrityRules.any { it.coversHead }
 
     /**
      * 원래 값에서 같은 칸을 만든 규칙이 여럿이면(예: crc32를 0으로 채운 hex · 채우지 않은 hex) 새 값에서도 모두 같은 칸을 만들 때만 쓴다 —
      * 갈리면 어느 것이 앱의 형식인지 알 수 없어 null(호출 쪽이 내용과 무관한 자리를 바꿔 다시 만든다).
+     * 무결성이 머리를 덮으면 새 길이 칸을 넣은 머리로 계산한다.
      */
     fun encode(stored: ByteArray, jsonForBasis: ByteArray = json): ByteArray? {
         val reprBytes = when (repr) {
@@ -111,13 +162,13 @@ private class BytesValueCodec(
         }
         fun basis(b: Basis) = when (b) { Basis.STORED -> stored; Basis.REPR -> reprBytes; Basis.JSON -> jsonForBasis }
         val len = lengthBases.map { basis(it).size.toString() }.distinct().singleOrNull() ?: return null
-        val integrity = integrityRules.map { (b, k) -> k.compute(basis(b)).lowercase() }.distinct().singleOrNull()
+        val h1 = StringBuilder(head).replace(lengthRange.first, lengthRange.last + 1, len).toString()
+        val shift = if (lengthRange.first < integrityRange.first) len.length - (lengthRange.last - lengthRange.first + 1) else 0
+        val ir = (integrityRange.first + shift)..(integrityRange.last + shift)
+        val integrity = integrityRules.map { it.compute(h1, ir, basis(it.basis)).lowercase() }.distinct().singleOrNull()
             ?.let { if (upperHex) it.uppercase() else it } ?: return null
-        // 뒤쪽 칸부터 바꿔 앞 칸의 자리가 밀리지 않게
-        val edits = listOf(lengthRange to len, integrityRange to integrity).sortedByDescending { it.first.first }
-        val sb = StringBuilder(head)
-        edits.forEach { (r, v) -> sb.replace(r.first, r.last + 1, v) }
-        return sb.toString().toByteArray(Charsets.ISO_8859_1) + reprBytes
+        val h2 = StringBuilder(h1).replace(ir.first, ir.last + 1, integrity).toString()
+        return h2.toByteArray(Charsets.ISO_8859_1) + reprBytes
     }
 
     companion object {
@@ -159,21 +210,27 @@ private class BytesValueCodec(
                 ?: bad("길이 칸이 하나로 정해지지 않음 — 일치 ${lengthHits.map { it.first.value to it.second }}")
             val lengthBases = lengthHits.filter { it.first.range == lengthToken }.map { it.second }
 
+            // 무결성 칸 — 본문만 덮는 꼴과 머리 칸까지 덮는 꼴(여러 구분자 · 순서)을 모두 후보로 본다
             val integrityHits = tokens.filter { it.range != lengthToken }.flatMap { t ->
-                Basis.entries.flatMap { b ->
-                    INTEGRITY_KINDS.filter { k -> k.compute(basisBytes(b)).equals(t.value, ignoreCase = true) }.map { k -> Triple(t, b, k) }
+                // 머리를 덮는 꼴이 빈 글자열이면 본문만 덮는 꼴과 같다 — 머리를 덮는다고 잘못 보지 않게 뺀다
+                INTEGRITY_RULES.filter { (cover, _) -> cover === HEAD_COVERS[0] || cover.of(head, t.range).isNotEmpty() }.flatMap { (cover, headFirst) ->
+                    Basis.entries.flatMap { b ->
+                        INTEGRITY_KINDS.map { k -> IntegrityRule(cover, headFirst, b, k) }
+                            .filter { r -> r.compute(head, t.range, basisBytes(b)).equals(t.value, ignoreCase = true) }
+                            .map { r -> t to r }
+                    }
                 }
             }
             val integrityToken = integrityHits.map { it.first.range }.distinct().singleOrNull()
-                ?: bad("무결성 칸이 하나로 정해지지 않음 — 일치 ${integrityHits.map { Triple(it.first.value, it.second, it.third.name) }}")
+                ?: bad("무결성 칸이 하나로 정해지지 않음 — 일치 ${integrityHits.map { it.first.value to it.second.toString() }}")
             val iTok = integrityHits.first { it.first.range == integrityToken }.first
-            val integrityRules = integrityHits.filter { it.first.range == integrityToken }.map { it.second to it.third }
+            val integrityRules = integrityHits.filter { it.first.range == integrityToken }.map { it.second }
             val upper = iTok.value.any { it in 'A'..'F' }
 
             val codec = BytesValueCodec(
                 head, repr, lengthToken, lengthBases, integrityToken, integrityRules, upper, storedGzip, json,
                 "본문 ${repr.name}(${if (storedGzip) "gzip" else "identity"}) @$start · 길이 칸 '${head.substring(lengthToken)}'(${lengthBases.joinToString("|")})" +
-                    " · 무결성 칸 '${iTok.value}'(${integrityRules.joinToString("|") { "${it.second.name}/${it.first.name}" }})",
+                    " · 무결성 칸 '${iTok.value}'(${integrityRules.joinToString("|")})",
             )
             // 3) 자기 점검 — 알아낸 형식으로 원래 값을 바이트 그대로 다시 만든다
             val again = codec.encode(stored)
