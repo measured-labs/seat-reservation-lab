@@ -176,7 +176,7 @@ class SeatMapView(
         try {
             val (raw, epochRaw) = redis.getWithEpoch(key, REDIS_EPOCH_KEY)
             current = epochRaw?.toLong() ?: 0L
-            // 읽을 수 없는 값(JSON · 시각 · base64 형식 · 길이 · CRC32 · gzip이 끝까지 풀리지 않음 · 본문이 응답 JSON이 아님) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다).
+            // 읽을 수 없는 값(JSON · 시각 · base64 형식 · 길이 · CRC32 · 값의 회차가 키와 다름 · gzip이 끝까지 풀리지 않음 · 풀어 낸 크기 상한 초과 · 본문이 응답 JSON이 아님) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다).
             // decode가 null = 모든 칸이 온전하지만 이 인스턴스가 쓰지 않는 값(담은 형태가 설정과 다름) — 실패가 아닌 미스
             val entry = raw?.let { form.decode(scheduleId, it) }
             if (entry != null && entry.epoch == current && readAt.isBefore(entry.readAt.plus(ttl))) return respond(entry.value, entry.readAt, fromCache)
@@ -217,19 +217,21 @@ class SeatMapView(
     )
 
     /**
-     * bytes: `seatmap-bytes:{회차}` = `{초기화 세대} {읽기 시작 시각 ISO-8601} {gzip|identity} {본문 바이트 수} {본문 CRC32 16진} {본문}` — 공백으로 여섯 칸.
+     * bytes: `seatmap-bytes:{회차}` = `{회차} {초기화 세대} {읽기 시작 시각 ISO-8601} {gzip|identity} {본문 바이트 수} {본문 CRC32 16진} {본문}` — 공백으로 일곱 칸.
+     * 값은 자기 회차를 담는다 — 값의 회차가 키의 회차와 다르면(다른 회차 키에 쓴 값) 읽을 수 없는 값이다. 회차 칸이 없는 옛 형식(여섯 칸)도 읽을 수 없는 값이다
+     * (둘째 칸이 시각이라 세대로 읽히지 않는다 — get 실패 → DB가 지금 형식으로 다시 담는다).
      * 본문 = 담은 형태 하나(gzip이면 base64 · identity면 JSON 문자열 그대로 — UTF-8 왕복이 바이트를 보존한다). 키를 objects와 나눈다(형태를 바꿔 다시 띄워도
      * 남은 objects 값을 읽을 수 없는 값으로 세지 않게). 담은 형태가 이 인스턴스 설정(bytes-encoding)과 다른 값(셀을 바꿔 다시 띄울 때 TTL 안에 남은 값)은
      * 적중으로 쓰지 않고 미스로 본다 — DB에서 지금 형태로 다시 담는다(그 셀의 전송 형태 하나만 쓴다). 손상이 아니므로 get 실패로 세지 않는다.
-     * 검사 순서(하나라도 실패 = 읽을 수 없는 값 → get 실패 → DB): ① 칸 — 세대 · 시각 · 형태 표지 · base64 · 본문 길이와 CRC32(값에 실린 것과 비교 ·
-     * 압축을 풀지 않는다). 매번 본다. ② 본문 내용 — 이 인스턴스가 처음 보는 값만([verified]에 없을 때): 본문(gzip이면 끝까지 푼 것 — [gunzipWhole])이
+     * 검사 순서(하나라도 실패 = 읽을 수 없는 값 → get 실패 → DB): ① 칸 — 회차(키와 같음) · 세대 · 시각 · 형태 표지 · base64 · 본문 길이와 CRC32(값에 실린 것과 비교 ·
+     * 압축을 풀지 않는다). 매번 본다. ② 본문 내용 — 이 인스턴스가 처음 보는 값만([verified]에 없을 때): 본문(gzip이면 끝까지 푼 것 — [gunzipWhole] · 풀어 낸 크기 상한 [GUNZIP_LIMIT])이
      * objects 응답과 같은 JSON인가([requireSeatMapJson] — 좌석 목록으로 읽힘 · `seatId` 오름차순 · 중복 없음 · 같은 ObjectMapper로 다시 쓴 바이트가 본문과 같음).
      * 통과한 값은 기억하고 같은 값의 다음 적중부터는 ②를 하지 않는다 — 이 인스턴스가 적재한 값은 적재할 때 기억한다(자기가 만든 값). 그래서 적중 경로에 더해지는
      * 비용은 기억 조회 하나다(이 캐시의 목적이 요청당 CPU) — 다른 인스턴스가 적재한 값은 처음 한 번 읽어 본다.
      * ③ ①②를 통과한 값만 형태를 설정과 비교한다 — 형태 칸이 설정과 달라도 깨진 값은 미스가 아니라 get 실패다.
      * ponytail: '같은 값'의 식별은 (회차 · 세대 · 시각 · 형태 · 길이 · CRC32)다 — 검사를 통과해 기억된 값과 이 여섯이 모두 같은 다른 바이트는 다시 보지 않고
-     * 적중으로 나간다(CRC32 충돌 — 우연한 손상 기준 약 1/2^32). 내용 검사도 '응답 JSON의 모양'까지만 본다 — 다른 회차의 맵 · 옛 맵처럼 모양이 온전한 다른 맵은
-     * 막지 않는다. 고의 변조는 막지 않는다(Redis는 신뢰 경계 안). 업그레이드 경로 = 적재 시 서명(HMAC 등)을 값에 싣고 꺼낼 때 확인.
+     * 적중으로 나간다(CRC32 충돌 — 우연한 손상 기준 약 1/2^32). 내용 검사도 '응답 JSON의 모양'까지만 본다 — 같은 회차의 옛 맵처럼 모양이 온전한 다른 맵은
+     * 막지 않는다(회차 칸은 다른 회차 키에 쓴 값을 막는다). 고의 변조는 막지 않는다(명세 M9 — Redis 접근 권한이 신뢰 경계). 업그레이드 경로 = 적재 시 서명(HMAC 등)을 값에 싣고 꺼낼 때 확인.
      * 앱 메모리 캐시는 이 인스턴스가 만든 값이라 이 검사를 하지 않는다.
      */
     private val bytesInRedis = RedisForm(
@@ -240,21 +242,22 @@ class SeatMapView(
             val crc = crc32(b.bytes)
             remember(VerifiedValue(scheduleId, v.epoch, v.readAt, b.gzipped, b.bytes.size, crc))
             val text = if (b.gzipped) Base64.getEncoder().encodeToString(b.bytes) else String(b.bytes, Charsets.UTF_8)
-            "${v.epoch} ${v.readAt} ${if (b.gzipped) GZIP else IDENTITY} ${b.bytes.size} ${crc.toString(16)} $text"
+            "$scheduleId ${v.epoch} ${v.readAt} ${if (b.gzipped) GZIP else IDENTITY} ${b.bytes.size} ${crc.toString(16)} $text"
         },
         { scheduleId, raw ->
-            val parts = raw.split(' ', limit = 6)
-            require(parts.size == 6) { "좌석 맵 bytes 값 형식이 아니다" }
-            val epoch = parts[0].toLong()
-            val readAt = Instant.parse(parts[1])
-            val gzipped = when (parts[2]) {
+            val parts = raw.split(' ', limit = 7)
+            require(parts.size == 7) { "좌석 맵 bytes 값 형식이 아니다" }
+            require(parts[0].toLong() == scheduleId) { "좌석 맵 bytes 값의 회차(${parts[0]})가 키의 회차($scheduleId)와 다르다" }
+            val epoch = parts[1].toLong()
+            val readAt = Instant.parse(parts[2])
+            val gzipped = when (parts[3]) {
                 GZIP -> true
                 IDENTITY -> false
-                else -> throw IllegalArgumentException("좌석 맵 bytes 값의 형태를 모른다: ${parts[2]}")
+                else -> throw IllegalArgumentException("좌석 맵 bytes 값의 형태를 모른다: ${parts[3]}")
             }
-            val bytes = if (gzipped) Base64.getDecoder().decode(parts[5]) else parts[5].toByteArray(Charsets.UTF_8)
+            val bytes = if (gzipped) Base64.getDecoder().decode(parts[6]) else parts[6].toByteArray(Charsets.UTF_8)
             val crc = crc32(bytes)
-            require(bytes.size == parts[3].toInt() && crc == parts[4].toLong(16)) { "좌석 맵 bytes 값이 손상됐다(길이 · CRC32 불일치)" }
+            require(bytes.size == parts[4].toInt() && crc == parts[5].toLong(16)) { "좌석 맵 bytes 값이 손상됐다(길이 · CRC32 불일치)" }
             val seen = VerifiedValue(scheduleId, epoch, readAt, gzipped, bytes.size, crc)
             if (seen !in verified) {
                 SeatMapTestHooks.beforeContentCheck?.invoke(scheduleId)
@@ -292,8 +295,6 @@ class SeatMapView(
         verifiedOrder.clear()
     }
 
-    private fun crc32(b: ByteArray): Long = CRC32().apply { update(b) }.value
-
     /**
      * 본문이 objects 응답과 같은 JSON인가 — 좌석 목록으로 읽힌다(JSON이 아님 · 필드가 빠짐 · 이름이 다름 = 실패) · `seatId`가 오름차순이고 중복이 없다 ·
      * 읽은 목록을 [toBody]와 같은 ObjectMapper 빈으로 다시 쓴 바이트가 본문과 바이트 단위로 같다(공백 · 더 붙은 필드 · 뒤에 남는 바이트 · 값 표기 차이 = 실패).
@@ -307,39 +308,6 @@ class SeatMapView(
             previous = seat.seatId
         }
         require(mapper.writeValueAsBytes(seats).contentEquals(json)) { "좌석 맵 bytes 값의 본문이 응답 직렬화와 다르다" }
-    }
-
-    /**
-     * gzip 본문을 끝까지 푼다(RFC 1952 한 덩이) — 머리 10바이트(GZIPOutputStream이 쓰는 그대로: ID1 `1f` · ID2 `8b` · CM `08` deflate · FLG `00` 덧붙인 칸 없음) ·
-     * 그 뒤 deflate가 꼬리 8바이트 바로 앞에서 끝까지 풀림 · 꼬리 CRC32 · ISIZE(푼 길이 mod 2^32)가 푼 결과와 같음 · 꼬리 뒤에 남는 바이트 없음(덩이 이어 붙이기 · 쓰레기 없음).
-     * 하나라도 아니면 던진다. 이 앱이 적재하는 값은 모두 GZIPOutputStream이 쓴 한 덩이라 FLG가 0이 아닌 gzip은 이 앱의 값이 아니다(손상으로 본다).
-     */
-    private fun gunzipWhole(b: ByteArray): ByteArray {
-        require(b.size >= GZIP_HEADER + GZIP_TRAILER && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte() && b[2] == 0x08.toByte() && b[3] == 0.toByte()) {
-            "좌석 맵 bytes 값의 gzip 머리가 아니다"
-        }
-        val inflater = Inflater(true)
-        try {
-            inflater.setInput(b, GZIP_HEADER, b.size - GZIP_HEADER - GZIP_TRAILER)
-            val out = ByteArrayOutputStream(b.size * 8)
-            val buf = ByteArray(64 * 1024)
-            while (!inflater.finished()) {
-                val n = inflater.inflate(buf)
-                require(n != 0 || !(inflater.needsInput() || inflater.needsDictionary())) { "좌석 맵 bytes 값의 gzip이 꼬리 앞에서 끝나지 않는다(잘림 등)" }
-                out.write(buf, 0, n)
-            }
-            require(inflater.remaining == 0) { "좌석 맵 bytes 값의 gzip이 꼬리보다 앞에서 끝났다(남는 바이트)" }
-            val json = out.toByteArray()
-            val trailer = ByteBuffer.wrap(b, b.size - GZIP_TRAILER, GZIP_TRAILER).order(ByteOrder.LITTLE_ENDIAN)
-            require(trailer.int.toUInt().toLong() == crc32(json) && trailer.int.toUInt().toLong() == (json.size.toLong() and 0xffffffffL)) {
-                "좌석 맵 bytes 값의 gzip 꼬리(CRC32 · ISIZE)가 푼 결과와 다르다"
-            }
-            return json
-        } catch (e: DataFormatException) {
-            throw IllegalArgumentException("좌석 맵 bytes 값의 deflate가 깨졌다", e)
-        } finally {
-            inflater.end()
-        }
     }
 
     /** 응답 바이트를 만든다 — 컨트롤러가 objects로 답할 때와 같은 ObjectMapper 빈 · gzip은 기본 수준(Deflater 기본) · 설정한 형태 하나만 남긴다 */
@@ -381,6 +349,53 @@ class SeatMapView(
         const val REDIS_EPOCH_KEY = "seatmap-epoch"
         /** Redis bytes 값의 내용 검사 기억 상한(최근 넣은 순서 — [verified]) */
         internal const val VERIFIED_VALUES_LIMIT = 1024
+        /**
+         * Redis bytes 값의 gzip 본문을 풀어 낸 크기 상한([gunzipWhole]).
+         * ponytail: 16 MiB = 1만 석 맵 JSON(약 700KB)의 약 23배 — 이 앱이 적재하는 맵은 이보다 훨씬 작고, 넘는 값은 쓰는 쪽 결함이나 손상으로 본다(명세 M9 '비정상으로 큰 값').
+         * 값을 처음 볼 때 한 번 풀고(내용 검사) 푼 바이트를 들고 있으므로 이 크기가 검사 한 번의 힙 상한이다. 회차가 이보다 큰 맵을 내야 하면 설정 옵션으로 올린다.
+         */
+        internal const val GUNZIP_LIMIT = 16 * 1024 * 1024
+
+        private fun crc32(b: ByteArray): Long = CRC32().apply { update(b) }.value
+
+        /**
+         * gzip 본문을 끝까지 푼다(RFC 1952 한 덩이) — 머리 10바이트(GZIPOutputStream이 쓰는 그대로: ID1 `1f` · ID2 `8b` · CM `08` deflate · FLG `00` 덧붙인 칸 없음) ·
+         * 그 뒤 deflate가 꼬리 8바이트 바로 앞에서 끝까지 풀림 · 꼬리 CRC32 · ISIZE(푼 길이 mod 2^32)가 푼 결과와 같음 · 꼬리 뒤에 남는 바이트 없음(덩이 이어 붙이기 · 쓰레기 없음).
+         * 하나라도 아니면 던진다. 이 앱이 적재하는 값은 모두 GZIPOutputStream이 쓴 한 덩이라 FLG가 0이 아닌 gzip은 이 앱의 값이 아니다(손상으로 본다).
+         * 풀어 낸 크기는 [limit]까지다 — 꼬리 ISIZE가 [limit]보다 크면 풀지 않고 던지고, ISIZE가 작게 적혀 있어도 실제로 푼 바이트가 [limit]를 넘는 순간 더 풀지 않고 던진다
+         * (ISIZE는 값 안의 칸이라 믿지 않는다 — 힙이 바닥나기 전에 끊는다).
+         */
+        internal fun gunzipWhole(b: ByteArray, limit: Int = GUNZIP_LIMIT): ByteArray {
+            require(b.size >= GZIP_HEADER + GZIP_TRAILER && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte() && b[2] == 0x08.toByte() && b[3] == 0.toByte()) {
+                "좌석 맵 bytes 값의 gzip 머리가 아니다"
+            }
+            val trailer = ByteBuffer.wrap(b, b.size - GZIP_TRAILER, GZIP_TRAILER).order(ByteOrder.LITTLE_ENDIAN)
+            val crc = trailer.int.toUInt().toLong()
+            val isize = trailer.int.toUInt().toLong()
+            require(isize <= limit) { "좌석 맵 bytes 값의 gzip ISIZE($isize)가 풀어 낸 크기 상한($limit)을 넘는다" }
+            val inflater = Inflater(true)
+            try {
+                inflater.setInput(b, GZIP_HEADER, b.size - GZIP_HEADER - GZIP_TRAILER)
+                val out = ByteArrayOutputStream(minOf(b.size.toLong() * 8, limit.toLong()).toInt())
+                val buf = ByteArray(64 * 1024)
+                while (!inflater.finished()) {
+                    val n = inflater.inflate(buf)
+                    require(n != 0 || !(inflater.needsInput() || inflater.needsDictionary())) { "좌석 맵 bytes 값의 gzip이 꼬리 앞에서 끝나지 않는다(잘림 등)" }
+                    require(out.size().toLong() + n <= limit) { "좌석 맵 bytes 값의 gzip을 풀어 낸 크기가 상한($limit)을 넘는다" }
+                    out.write(buf, 0, n)
+                }
+                require(inflater.remaining == 0) { "좌석 맵 bytes 값의 gzip이 꼬리보다 앞에서 끝났다(남는 바이트)" }
+                val json = out.toByteArray()
+                require(crc == crc32(json) && isize == (json.size.toLong() and 0xffffffffL)) {
+                    "좌석 맵 bytes 값의 gzip 꼬리(CRC32 · ISIZE)가 푼 결과와 다르다"
+                }
+                return json
+            } catch (e: DataFormatException) {
+                throw IllegalArgumentException("좌석 맵 bytes 값의 deflate가 깨졌다", e)
+            } finally {
+                inflater.end()
+            }
+        }
         /** Redis 자체 만료 = TTL + 여유(청소용) — 낡음 판정은 앱 Clock이 한다(앱 시계와 Redis 시계가 어긋나도 TTL 지난 맵을 내지 않게) */
         private val REDIS_EXPIRY_SLACK: Duration = Duration.ofSeconds(60)
     }

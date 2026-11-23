@@ -109,9 +109,9 @@ class SeatMapBytesRedisMalformedTest : SeatMapBytesBase() {
     private fun epoch() = redis.opsForValue().get(SeatMapView.REDIS_EPOCH_KEY) ?: "0"
     private fun crc(b: ByteArray) = java.util.zip.CRC32().apply { update(b) }.value.toString(16)
 
-    /** gzip 표지 · 본문 = [body](길이 · CRC32는 그 바이트에 맞춘다) */
+    /** 이 회차 · gzip 표지 · 본문 = [body](길이 · CRC32는 그 바이트에 맞춘다) */
     private fun gzipLabelled(body: ByteArray) =
-        "${epoch()} ${clock.instant()} gzip ${body.size} ${crc(body)} ${Base64.getEncoder().encodeToString(body)}"
+        "$s ${epoch()} ${clock.instant()} gzip ${body.size} ${crc(body)} ${Base64.getEncoder().encodeToString(body)}"
 
     @Test
     fun `gzip 표지 · 본문은 gzip 아님 — 압축 없는 GET · gzip GET 모두 DB로 200 · get 실패 +1`() {
@@ -211,11 +211,12 @@ class SeatMapBytesRedisMalformedTest : SeatMapBytesBase() {
         val now = clock.instant()
         val e = epoch()
         val bad = listOf(
-            "$e $now identity 3 0 []", // CRC32 틀림
-            "$e $now identity 9 ${crc("[]".toByteArray())} []", // 길이 틀림
-            "$e $now identity 2 ${crc("[]".toByteArray())}", // 칸 모자람
-            "$e notatime identity 2 ${crc("[]".toByteArray())} []", // 시각 형식
-            "x $now identity 2 ${crc("[]".toByteArray())} []", // 세대 형식
+            "$s $e $now identity 3 0 []", // CRC32 틀림
+            "$s $e $now identity 9 ${crc("[]".toByteArray())} []", // 길이 틀림
+            "$s $e $now identity 2 ${crc("[]".toByteArray())}", // 칸 모자람
+            "$s $e notatime identity 2 ${crc("[]".toByteArray())} []", // 시각 형식
+            "$s x $now identity 2 ${crc("[]".toByteArray())} []", // 세대 형식
+            "x $e $now identity 2 ${crc("[]".toByteArray())} []", // 회차 형식
         )
         for (v in bad) {
             redis.opsForValue().set(key(), v)
@@ -268,7 +269,7 @@ class SeatMapBytesRedisFormMismatchTest : SeatMapBytesBase() {
         val epoch = redis.opsForValue().get(SeatMapView.REDIS_EPOCH_KEY) ?: "0"
         val g = java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(json) } }.toByteArray()
         val crc = java.util.zip.CRC32().apply { update(g) }.value.toString(16)
-        redis.opsForValue().set(key, "$epoch ${clock.instant()} gzip ${g.size} $crc ${Base64.getEncoder().encodeToString(g)}")
+        redis.opsForValue().set(key, "$s $epoch ${clock.instant()} gzip ${g.size} $crc ${Base64.getEncoder().encodeToString(g)}")
         val get0 = redisFailures("get")
         val db = requests("redis", "db")
         val r = gzipRaw()
@@ -277,7 +278,7 @@ class SeatMapBytesRedisFormMismatchTest : SeatMapBytesBase() {
         assertContentEquals(json, r.contentAsByteArray)
         assertEquals(db + 1, requests("redis", "db"), "형태가 다른 값은 미스")
         assertEquals(get0, redisFailures("get"), "손상이 아니다 — get 실패로 세지 않는다")
-        assertEquals("identity", assertNotNull(redis.opsForValue().get(key)).split(' ')[2], "지금 형태로 다시 담는다")
+        assertEquals("identity", assertNotNull(redis.opsForValue().get(key)).split(' ')[3], "지금 형태로 다시 담는다")
         val hit = requests("redis", "cache")
         assertContentEquals(json, gzipRaw().contentAsByteArray)
         assertEquals(hit + 1, requests("redis", "cache"), "다시 담은 값은 적중")
@@ -295,10 +296,10 @@ class SeatMapBytesRedisFormMismatchTest : SeatMapBytesBase() {
         val cut = g.copyOf(g.size - 3)
         val cutCrc = java.util.zip.CRC32().apply { update(cut) }.value.toString(16)
         val bad = listOf(
-            "$epoch ${clock.instant()} gzip 3 0 !!!", // base64 아님
-            "$epoch ${clock.instant()} gzip 2 0 ${Base64.getEncoder().encodeToString(notGzip)}", // CRC32 틀림
-            "$epoch ${clock.instant()} gzip 2 $notGzipCrc ${Base64.getEncoder().encodeToString(notGzip)}", // gzip 머리 아님
-            "$epoch ${clock.instant()} gzip ${cut.size} $cutCrc ${Base64.getEncoder().encodeToString(cut)}", // 머리는 맞고 꼬리가 잘림
+            "$s $epoch ${clock.instant()} gzip 3 0 !!!", // base64 아님
+            "$s $epoch ${clock.instant()} gzip 2 0 ${Base64.getEncoder().encodeToString(notGzip)}", // CRC32 틀림
+            "$s $epoch ${clock.instant()} gzip 2 $notGzipCrc ${Base64.getEncoder().encodeToString(notGzip)}", // gzip 머리 아님
+            "$s $epoch ${clock.instant()} gzip ${cut.size} $cutCrc ${Base64.getEncoder().encodeToString(cut)}", // 머리는 맞고 꼬리가 잘림
         )
         for (v in bad) {
             redis.opsForValue().set(key, v)

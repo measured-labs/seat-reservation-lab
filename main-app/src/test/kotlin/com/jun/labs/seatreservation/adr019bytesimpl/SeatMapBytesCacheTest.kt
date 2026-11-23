@@ -176,19 +176,20 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
     private fun failures(op: String) = meters.find(M_REDIS_FAILURES).tags("op", op).counter()?.count() ?: 0.0
 
     @Test
-    fun `Redis 값 = 세대 · 읽기 시작 시각 · gzip · 길이 · CRC32 · base64 — objects 키는 쓰지 않는다 · 적중의 gzip은 그 바이트 그대로`() {
+    fun `Redis 값 = 회차 · 세대 · 읽기 시작 시각 · gzip · 길이 · CRC32 · base64 — objects 키는 쓰지 않는다 · 적중의 gzip은 그 바이트 그대로`() {
         val (a) = seats(1)
         val failures0 = failures("get") + failures("put")
         val plain = mapRaw().contentAsByteArray
         val raw = assertNotNull(redis.opsForValue().get(key()))
-        val parts = raw.split(' ', limit = 6)
-        assertEquals(6, parts.size, raw)
-        assertEquals("0", parts[0], "초기화 세대(없으면 0)")
-        assertEquals(clock.instant().toString(), parts[1], "읽기 시작 시각")
-        assertEquals("gzip", parts[2], "담은 형태(기본 gzip)")
-        val stored = Base64.getDecoder().decode(parts[5])
-        assertEquals(stored.size.toString(), parts[3], "본문 바이트 수")
-        assertEquals(java.util.zip.CRC32().apply { update(stored) }.value.toString(16), parts[4], "본문 CRC32")
+        val parts = raw.split(' ', limit = 7)
+        assertEquals(7, parts.size, raw)
+        assertEquals(s.toString(), parts[0], "자기 회차")
+        assertEquals("0", parts[1], "초기화 세대(없으면 0)")
+        assertEquals(clock.instant().toString(), parts[2], "읽기 시작 시각")
+        assertEquals("gzip", parts[3], "담은 형태(기본 gzip)")
+        val stored = Base64.getDecoder().decode(parts[6])
+        assertEquals(stored.size.toString(), parts[4], "본문 바이트 수")
+        assertEquals(java.util.zip.CRC32().apply { update(stored) }.value.toString(16), parts[5], "본문 CRC32")
         assertContentEquals(plain, gunzipOnce(stored))
         assertFalse(redis.hasKey("${SeatMapView.REDIS_KEY_PREFIX}$s"), "objects 키는 없다")
         val hit = requests("redis", "cache")
@@ -211,12 +212,12 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
         val b64 = Base64.getEncoder().encodeToString(g)
         val bad = listOf(
             "x",
-            "0 $now !!!",
-            "0 $now gzip ${g.size} $crc !!!",
-            "0 $now brotli ${g.size} $crc $b64",
-            "0 $now gzip ${g.size + 1} $crc $b64",
-            "0 $now gzip ${g.size} 0 $b64",
-            "0 $now gzip two $crc $b64",
+            "$s 0 $now !!!",
+            "$s 0 $now gzip ${g.size} $crc !!!",
+            "$s 0 $now brotli ${g.size} $crc $b64",
+            "$s 0 $now gzip ${g.size + 1} $crc $b64",
+            "$s 0 $now gzip ${g.size} 0 $b64",
+            "$s 0 $now gzip two $crc $b64",
             """{"readAt":"$now","epoch":0,"seats":[]}""",
         )
         for (v in bad) {
@@ -313,11 +314,11 @@ class SeatMapBytesResetRedisTest : SeatMapBytesBase() {
         holdSeat1()
         assertEquals(mapOf(1L to false, 2L to true, 3L to true), map(1))
         val e0 = epoch()
-        assertEquals(e0.toString(), redis.opsForValue().get(key1)!!.substringBefore(' '))
+        assertEquals(e0.toString(), redis.opsForValue().get(key1)!!.split(' ')[1])
         reset()
         assertEquals(e0 + 1, epoch())
         assertEquals(mapOf(1L to true, 2L to true, 3L to true), sameBothWays(1), "고정 시계(TTL 안)에서도 새 시드")
-        assertEquals((e0 + 1).toString(), redis.opsForValue().get(key1)!!.substringBefore(' '))
+        assertEquals((e0 + 1).toString(), redis.opsForValue().get(key1)!!.split(' ')[1])
     }
 
     @Test
@@ -339,7 +340,7 @@ class SeatMapBytesResetRedisTest : SeatMapBytesBase() {
             pool.shutdownNow()
             SeatMapTestHooks.afterDbRead = null
         }
-        assertEquals(e0.toString(), redis.opsForValue().get(key1)!!.substringBefore(' '), "옛 세대로 적재는 됐다")
+        assertEquals(e0.toString(), redis.opsForValue().get(key1)!!.split(' ')[1], "옛 세대로 적재는 됐다")
         assertEquals(mapOf(1L to true, 2L to true, 3L to true), map(1), "그 적재는 세대가 달라 쓰이지 않는다(TTL 안)")
     }
 

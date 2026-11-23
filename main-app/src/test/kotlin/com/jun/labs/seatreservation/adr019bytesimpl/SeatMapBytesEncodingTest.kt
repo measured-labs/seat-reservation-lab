@@ -63,13 +63,13 @@ class SeatMapBytesRedisIdentityTest : SeatMapBytesBase() {
     private fun key() = "${SeatMapView.REDIS_BYTES_KEY_PREFIX}$s"
 
     @Test
-    fun `Redis 값 = 세대 · 시각 · identity · 길이 · CRC32 · JSON — 적중은 같은 바이트 · 손상은 DB`() {
+    fun `Redis 값 = 회차 · 세대 · 시각 · identity · 길이 · CRC32 · JSON — 적중은 같은 바이트 · 손상은 DB`() {
         mixedSeats(80)
         val json = objectsBytes(adapter, view.readDb(s))
         assertContentEquals(json, mapRaw().contentAsByteArray)
-        val parts = assertNotNull(redis.opsForValue().get(key())).split(' ', limit = 6)
-        assertEquals(listOf("0", clock.instant().toString(), "identity", json.size.toString(), CRC32().apply { update(json) }.value.toString(16)), parts.take(5))
-        assertContentEquals(json, parts[5].toByteArray())
+        val parts = assertNotNull(redis.opsForValue().get(key())).split(' ', limit = 7)
+        assertEquals(listOf(s.toString(), "0", clock.instant().toString(), "identity", json.size.toString(), CRC32().apply { update(json) }.value.toString(16)), parts.take(6))
+        assertContentEquals(json, parts[6].toByteArray())
         val hit = requests("redis", "cache")
         val gz = gzipRaw()
         assertNull(gz.getHeader("Content-Encoding"))
@@ -77,7 +77,7 @@ class SeatMapBytesRedisIdentityTest : SeatMapBytesBase() {
         assertEquals(hit + 1, requests("redis", "cache"))
 
         // 손상: 길이는 같고 한 글자만 바뀜 — CRC32가 잡는다
-        val tampered = parts.take(5).joinToString(" ") + " " + parts[5].replaceFirst("\"available\":true", "\"available\":tru1")
+        val tampered = parts.take(6).joinToString(" ") + " " + parts[6].replaceFirst("\"available\":true", "\"available\":tru1")
         redis.opsForValue().set(key(), tampered)
         val get0 = redisFailures("get")
         val db = requests("redis", "db")
