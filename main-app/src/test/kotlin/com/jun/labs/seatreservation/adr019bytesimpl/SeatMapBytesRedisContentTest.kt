@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 
 /**
  * Redis bytes 값의 본문 내용(계약 §3 — 2026-11-23): 본문(gzip이면 끝까지 푼 것)이 objects 응답과 같은 JSON이 아니면 손상이다 —
- * 길이 · CRC32(gzip이면 꼬리까지)를 그 본문에 맞춰 넣어도 get 실패 +1 · DB로 200 · objects와 같은 JSON.
+ * 길이 · 무결성(gzip이면 꼬리까지)을 그 값에 맞춰 넣어도 get 실패 +1 · DB로 200 · objects와 같은 JSON.
  * 정상 값은 이 인스턴스가 처음 볼 때 한 번만 검사하고(자기가 적재한 값은 0번) · 기억은 상한을 넘지 않는다.
  */
 abstract class SeatMapBytesRedisContentCases(private val gzipped: Boolean) : SeatMapBytesBase() {
@@ -32,16 +32,13 @@ abstract class SeatMapBytesRedisContentCases(private val gzipped: Boolean) : Sea
     private fun epoch() = redis.opsForValue().get(SeatMapView.REDIS_EPOCH_KEY) ?: "0"
     protected fun gz(b: ByteArray) = ByteArrayOutputStream().also { o -> GZIPOutputStream(o).use { it.write(b) } }.toByteArray()
 
-    /** 이 인스턴스 형태의 회차 [scheduleId] Redis 값 — 본문 = [json](gzip이면 gzip으로 감싼다) · 길이 · CRC32는 담는 바이트에 맞춘다 */
+    /** 이 인스턴스 형태의 회차 [scheduleId] Redis 값 — 본문 = [json](gzip이면 gzip으로 감싼다) · 길이 · 무결성은 그 값에 맞춘다 */
     protected fun value(json: ByteArray, readAtShift: Long = 0, scheduleId: Long = s): String =
         storedValue(if (gzipped) gz(json) else json, readAtShift, scheduleId)
 
-    /** 담는 바이트([stored] — gzip 인스턴스면 gzip 바이트 그대로)로 만든 회차 [scheduleId] Redis 값 · 길이 · CRC32는 그 바이트에 맞춘다 */
-    protected fun storedValue(stored: ByteArray, readAtShift: Long = 0, scheduleId: Long = s): String {
-        val crc = CRC32().apply { update(stored) }.value.toString(16)
-        val text = if (gzipped) Base64.getEncoder().encodeToString(stored) else String(stored, Charsets.UTF_8)
-        return "$scheduleId ${epoch()} ${clock.instant().minusMillis(readAtShift)} ${if (gzipped) "gzip" else "identity"} ${stored.size} $crc $text"
-    }
+    /** 담는 바이트([stored] — gzip 인스턴스면 gzip 바이트 그대로)로 만든 회차 [scheduleId] Redis 값 · 길이 · 무결성(머리 칸 + 본문)은 그 값에 맞춘다 */
+    protected fun storedValue(stored: ByteArray, readAtShift: Long = 0, scheduleId: Long = s): String =
+        bytesValue(scheduleId, epoch(), clock.instant().minusMillis(readAtShift), if (gzipped) "gzip" else "identity", stored)
 
     @Test
     fun `본문 내용이 objects JSON이 아닌 값 — 압축 없는 GET · gzip GET 모두 DB로 200 · objects와 같은 JSON · get 실패 +1`() {
@@ -105,6 +102,128 @@ abstract class SeatMapBytesRedisContentCases(private val gzipped: Boolean) : Sea
         } finally {
             SeatMapTestHooks.beforeContentCheck = null
         }
+    }
+
+    /** objects 직렬화 그대로인 좌석 목록 JSON(지어낸 좌석 · seatId 오름차순) — 바이트 수가 정확히 [size] */
+    protected fun fabricatedMapJson(size: Int): ByteArray {
+        val e = objectMapper.writeValueAsBytes(SeatMapSeat(1_000_000L, "A", 1, 1, true)).size // seatId 일곱 자리 — 칸마다 같은 길이
+        val n = (size - 1) / (e + 1) // '[' ']' + 칸 n개 + 쉼표 n-1개 ≤ size
+        val pad = size - (2 + n * e + (n - 1))
+        val seats = (0 until n).map { SeatMapSeat(1_000_000L + it, if (it == n - 1) "A" + "x".repeat(pad) else "A", 1, 1, true) }
+        return objectMapper.writeValueAsBytes(seats).also { assertEquals(size, it.size, "지어낸 JSON 크기") }
+    }
+
+    /** 상한을 넘는 담는 바이트(gzip 인스턴스면 gzip 바이트) — 이름 → 바이트 */
+    protected open fun overLimitStored(): Map<String, ByteArray> =
+        mapOf("좌석 목록 JSON · 상한 + 1바이트" to fabricatedMapJson(SeatMapView.GUNZIP_LIMIT + 1))
+
+    /**
+     * 본문 크기 상한(계약 §3 · 명세 M9 '비정상으로 큰 값') — 형태와 무관하다(identity는 담긴 JSON · gzip은 풀어 낸 크기): 넘는 값은 손상이다 —
+     * 압축 없는 GET · gzip GET 모두 DB로 200 · objects와 같은 JSON · get 실패 +1. 본문이 objects 직렬화 그대로인 좌석 목록이어도(지어낸 좌석 · 길이 · 무결성 맞춤) 넘으면 손상이다.
+     */
+    @Test
+    fun `본문 크기가 상한을 넘는 값 — 압축 없는 GET · gzip GET 모두 DB로 200 · objects와 같은 JSON · get 실패 +1`() {
+        mixedSeats(30)
+        val json = objectsBytes(adapter, view.readDb(s))
+        for ((what, stored) in overLimitStored()) for (gzipRequest in listOf(false, true)) {
+            redis.opsForValue().set(key(), storedValue(stored))
+            val get0 = redisFailures("get")
+            val db0 = requests("redis", "db")
+            val why = "$what · gzip 요청=$gzipRequest"
+            val r = if (gzipRequest) gzipRaw() else mapRaw()
+            assertEquals(200, r.status, why)
+            val b = if (r.getHeader("Content-Encoding") == "gzip") gunzipOnce(r.contentAsByteArray) else r.contentAsByteArray
+            // 큰 배열을 실패 메시지에 싣지 않는다(시험 보고가 수십 MB가 된다)
+            assertTrue(json.contentEquals(b), "objects와 같은 JSON이 아니다(응답 ${b.size}바이트 · 기대 ${json.size}바이트) · $why")
+            assertEquals(get0 + 1, redisFailures("get"), why)
+            assertEquals(db0 + 1, requests("redis", "db"), "DB로 답했다 · $why")
+        }
+    }
+
+    @Test
+    fun `본문 크기가 상한과 같은 값은 받는다(경계)`() {
+        val atLimit = fabricatedMapJson(SeatMapView.GUNZIP_LIMIT)
+        redis.opsForValue().set(key(), value(atLimit))
+        val get0 = redisFailures("get")
+        val hit0 = requests("redis", "cache")
+        assertTrue(atLimit.contentEquals(view.body(s).json()), "상한과 같은 크기는 적중으로 쓴다")
+        assertEquals(hit0 + 1, requests("redis", "cache"))
+        assertEquals(get0, redisFailures("get"))
+    }
+
+    /** 값 [raw]의 칸 [i](0 = 회차 … 4 = 길이)를 [change]로 바꾼다 — 나머지 칸은 그대로 */
+    private fun withField(raw: String, i: Int, change: (String) -> String): String =
+        raw.split(' ', limit = 7).toMutableList().also { it[i] = change(it[i]) }.joinToString(" ")
+
+    private fun bumpYear(readAt: String) = "${readAt.substring(0, 4).toInt() + 1}${readAt.substring(4)}"
+
+    /**
+     * 무결성은 값의 머리 칸(회차 · 세대 · 시각 · 형태 · 길이)도 덮는다(계약 §3 — 리뷰 루프 7) — 이 인스턴스가 적재한 정상 값에서 머리 칸 하나만 바꾸면
+     * (본문 · 무결성 칸은 그대로) 손상이다: get 실패 +1 · DB로 그 회차의 지금 맵. 회차 칸은 다른 회차 숫자로 바꿔 그 회차 키에 둔다(키 대조를 지나는 경우).
+     */
+    @Test
+    fun `머리 칸 하나가 바뀐 값 — 회차 · 세대 · 시각 · 형태 · 길이 — get 실패 +1 · DB로 지금 맵`() {
+        mixedSeats(30)
+        assertEquals(200, mapRaw().status) // 이 인스턴스가 적재
+        val raw = assertNotNull(redis.opsForValue().get(key()))
+        val b = productScheduleRepository.save(com.jun.labs.seatreservation.domain.ProductSchedule(productId = schedule.productId, startsAt = schedule.startsAt)).id!!
+        productSeatRepository.saveAll((1..5).map { com.jun.labs.seatreservation.domain.ProductSeat(scheduleId = b, section = "B", rowNo = 1, seatNo = it) })
+        val cases = listOf(
+            Triple("회차 칸 → 다른 회차(그 회차 키)", b, withField(raw, 0) { b.toString() }),
+            Triple("회차 칸 → 다른 회차(이 키)", s, withField(raw, 0) { b.toString() }),
+            Triple("세대 칸 한 글자", s, withField(raw, 1) { (it.toLong() + 1).toString() }),
+            Triple("시각 칸 연도 + 1", s, withField(raw, 2, ::bumpYear)),
+            Triple("형태 표지", s, withField(raw, 3) { if (it == "gzip") "identity" else "gzip" }),
+            Triple("길이 칸 끝자리", s, withField(raw, 4) { it.dropLast(1) + ((it.last() - '0' + 1) % 10) }),
+        )
+        for ((what, id, v) in cases) {
+            redis.opsForValue().set(key(id), v)
+            val get0 = redisFailures("get")
+            val db0 = requests("redis", "db")
+            val r = mapRaw(id)
+            assertEquals(200, r.status, what)
+            assertContentEquals(objectsBytes(adapter, view.readDb(id)), r.contentAsByteArray, what)
+            assertEquals(get0 + 1, redisFailures("get"), what)
+            assertEquals(db0 + 1, requests("redis", "db"), "DB로 답했다 · $what")
+        }
+    }
+
+    /** 시각 칸만 미래로 바뀐 값은 TTL이 지나도 적중으로 남지 않는다 — 선점 · 시계 10초 뒤 GET은 DB의 지금 맵(옛 맵이 아님) · get 실패 +1 */
+    @Test
+    fun `시각 칸이 바뀐 값 · 선점 · 시계 10초 — 지금 DB 맵 · get 실패 +1`() {
+        val (a) = seats(1)
+        assertEquals(mapOf(a to true), map()) // 이 인스턴스가 적재
+        val raw = assertNotNull(redis.opsForValue().get(key()))
+        redis.opsForValue().set(key(), withField(raw, 2, ::bumpYear))
+        hold(a, 100)
+        clock.advance(java.time.Duration.ofSeconds(10))
+        val get0 = redisFailures("get")
+        val db0 = requests("redis", "db")
+        assertEquals(mapOf(a to false), map(), "옛 맵을 내지 않는다")
+        assertEquals(get0 + 1, redisFailures("get"))
+        assertEquals(db0 + 1, requests("redis", "db"))
+    }
+
+    /** 무결성 칸이 본문만 덮던 옛 값(칸 모양은 같음)은 손상이다 — get 실패 +1 · DB로 200 · 지금 무결성으로 다시 담고 · 다음은 적중 */
+    @Test
+    fun `본문만 덮은 옛 무결성 값 — get 실패 +1 · 다시 담긴 값은 적중`() {
+        mixedSeats(30)
+        val json = objectsBytes(adapter, view.readDb(s))
+        val stored = if (gzipped) gz(json) else json
+        val oldCrc = CRC32().apply { update(stored) }.value.toString(16)
+        val text = if (gzipped) Base64.getEncoder().encodeToString(stored) else String(stored, Charsets.UTF_8)
+        redis.opsForValue().set(key(), "$s ${epoch()} ${clock.instant().minusMillis(1)} ${if (gzipped) "gzip" else "identity"} ${stored.size} $oldCrc $text")
+        val get0 = redisFailures("get")
+        val db0 = requests("redis", "db")
+        assertContentEquals(json, mapRaw().contentAsByteArray)
+        assertEquals(get0 + 1, redisFailures("get"))
+        assertEquals(db0 + 1, requests("redis", "db"))
+        val again = assertNotNull(redis.opsForValue().get(key())).split(' ', limit = 7)
+        assertTrue(again[5] != oldCrc, "지금 무결성으로 다시 담는다")
+        val hit0 = requests("redis", "cache")
+        assertContentEquals(json, mapRaw().contentAsByteArray)
+        assertEquals(hit0 + 1, requests("redis", "cache"))
+        assertEquals(get0 + 1, redisFailures("get"))
     }
 
     /** 본문 [b](gzip이면 푼다)가 [expected]와 같은지 — 압축 없는 GET · gzip GET 응답 공용 */
@@ -200,66 +319,25 @@ abstract class SeatMapBytesRedisContentCases(private val gzipped: Boolean) : Sea
     }
 }
 
-/**
- * gzip 본문은 풀어 낸 크기에 상한이 있다([SeatMapView.GUNZIP_LIMIT] — 계약 §3 · 명세 M9 '비정상으로 큰 값'): 넘는 값은 끝까지 풀지 않고 손상이다 —
- * 압축 없는 GET · gzip GET 모두 DB로 200 · objects와 같은 JSON · get 실패 +1. 본문이 objects 직렬화 그대로인 좌석 목록이어도(지어낸 좌석) 상한을 넘으면 손상이다.
- * 상한과 같은 크기는 받는다(경계).
- */
+/** gzip — 상한을 넘는 값에 꼬리 ISIZE를 작게 위조한 것 · 0 바이트를 더 본다(끝까지 풀지 않고 손상) */
 @Import(RedisTestcontainersConfiguration::class)
 @TestPropertySource(properties = [MAP_REDIS, FORM_BYTES, ENCODING_GZIP])
 class SeatMapBytesRedisGzipContentTest : SeatMapBytesRedisContentCases(gzipped = true) {
-
-    /** objects 직렬화 그대로인 좌석 목록 JSON(지어낸 좌석 · seatId 오름차순) — 바이트 수가 정확히 [size] */
-    private fun fabricatedMapJson(size: Int): ByteArray {
-        val e = objectMapper.writeValueAsBytes(SeatMapSeat(1_000_000L, "A", 1, 1, true)).size // seatId 일곱 자리 — 칸마다 같은 길이
-        val n = (size - 1) / (e + 1) // '[' ']' + 칸 n개 + 쉼표 n-1개 ≤ size
-        val pad = size - (2 + n * e + (n - 1))
-        val seats = (0 until n).map { SeatMapSeat(1_000_000L + it, if (it == n - 1) "A" + "x".repeat(pad) else "A", 1, 1, true) }
-        return objectMapper.writeValueAsBytes(seats).also { assertEquals(size, it.size, "지어낸 JSON 크기") }
-    }
 
     /** gzip 꼬리 ISIZE(마지막 4바이트 · little-endian)를 [isize]로 바꾼다 */
     private fun withIsize(g: ByteArray, isize: Int) = g.copyOf().also {
         for (i in 0 until 4) it[it.size - 4 + i] = (isize ushr (8 * i)).toByte()
     }
 
-    @Test
-    fun `풀어 낸 크기가 상한을 넘는 gzip — 압축 없는 GET · gzip GET 모두 DB로 200 · objects와 같은 JSON · get 실패 +1`() {
-        val limit = SeatMapView.GUNZIP_LIMIT
-        mixedSeats(30)
-        val json = objectsBytes(adapter, view.readDb(s))
-        val over = gz(fabricatedMapJson(limit + 1))
-        val zeros = gz(ByteArray(limit + 1))
-        val bodies = mapOf(
+    override fun overLimitStored(): Map<String, ByteArray> {
+        val over = gz(fabricatedMapJson(SeatMapView.GUNZIP_LIMIT + 1))
+        val zeros = gz(ByteArray(SeatMapView.GUNZIP_LIMIT + 1))
+        return mapOf(
             "좌석 목록 JSON · 상한 + 1바이트" to over,
             "좌석 목록 JSON · 상한 + 1바이트 · ISIZE를 작게 위조" to withIsize(over, 2),
             "0 바이트 · 상한 + 1바이트" to zeros,
             "0 바이트 · 상한 + 1바이트 · ISIZE를 작게 위조" to withIsize(zeros, 2),
         )
-        for ((what, stored) in bodies) for (gzipRequest in listOf(false, true)) {
-            redis.opsForValue().set(key(), storedValue(stored))
-            val get0 = redisFailures("get")
-            val db0 = requests("redis", "db")
-            val why = "$what · gzip 요청=$gzipRequest"
-            val r = if (gzipRequest) gzipRaw() else mapRaw()
-            assertEquals(200, r.status, why)
-            val b = if (r.getHeader("Content-Encoding") == "gzip") gunzipOnce(r.contentAsByteArray) else r.contentAsByteArray
-            // 큰 배열을 실패 메시지에 싣지 않는다(시험 보고가 수십 MB가 된다)
-            assertTrue(json.contentEquals(b), "objects와 같은 JSON이 아니다(응답 ${b.size}바이트 · 기대 ${json.size}바이트) · $why")
-            assertEquals(get0 + 1, redisFailures("get"), why)
-            assertEquals(db0 + 1, requests("redis", "db"), "DB로 답했다 · $why")
-        }
-    }
-
-    @Test
-    fun `풀어 낸 크기가 상한과 같은 gzip은 받는다(경계)`() {
-        val atLimit = fabricatedMapJson(SeatMapView.GUNZIP_LIMIT)
-        redis.opsForValue().set(key(), storedValue(gz(atLimit)))
-        val get0 = redisFailures("get")
-        val hit0 = requests("redis", "cache")
-        assertTrue(atLimit.contentEquals(view.body(s).json()), "상한과 같은 크기는 적중으로 쓴다")
-        assertEquals(hit0 + 1, requests("redis", "cache"))
-        assertEquals(get0, redisFailures("get"))
     }
 }
 

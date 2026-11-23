@@ -189,7 +189,7 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
         assertEquals("gzip", parts[3], "담은 형태(기본 gzip)")
         val stored = Base64.getDecoder().decode(parts[6])
         assertEquals(stored.size.toString(), parts[4], "본문 바이트 수")
-        assertEquals(java.util.zip.CRC32().apply { update(stored) }.value.toString(16), parts[5], "본문 CRC32")
+        assertEquals(bytesValueCrc(parts.take(5).joinToString(" "), stored), parts[5], "무결성 CRC32(머리 다섯 칸 + 본문)")
         assertContentEquals(plain, gunzipOnce(stored))
         assertFalse(redis.hasKey("${SeatMapView.REDIS_KEY_PREFIX}$s"), "objects 키는 없다")
         val hit = requests("redis", "cache")
@@ -208,7 +208,7 @@ class SeatMapBytesRedisTest : SeatMapTtlCases("redis") {
         val now = clock.instant()
         // 이 인스턴스는 gzip 형태 — 형태가 맞는 값으로 길이 · CRC32 · 수치 검사를 본다(형태가 다른 값은 손상이 아닌 미스 — SeatMapBytesRedisFormMismatchTest)
         val g = java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write("[]".toByteArray()) } }.toByteArray()
-        val crc = java.util.zip.CRC32().apply { update(g) }.value.toString(16)
+        val crc = bytesValueCrc("$s 0 $now gzip ${g.size}", g) // 머리 칸이 맞는 값의 무결성 — 각 줄은 한 칸만 틀린다
         val b64 = Base64.getEncoder().encodeToString(g)
         val bad = listOf(
             "x",

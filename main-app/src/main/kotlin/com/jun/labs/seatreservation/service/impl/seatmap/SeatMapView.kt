@@ -176,7 +176,7 @@ class SeatMapView(
         try {
             val (raw, epochRaw) = redis.getWithEpoch(key, REDIS_EPOCH_KEY)
             current = epochRaw?.toLong() ?: 0L
-            // 읽을 수 없는 값(JSON · 시각 · base64 형식 · 길이 · CRC32 · 값의 회차가 키와 다름 · gzip이 끝까지 풀리지 않음 · 풀어 낸 크기 상한 초과 · 본문이 응답 JSON이 아님) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다).
+            // 읽을 수 없는 값(JSON · 시각 · base64 형식 · 길이 · 본문 크기 상한 초과 · CRC32 · 값의 회차가 키와 다름 · gzip이 끝까지 풀리지 않음 · 풀어 낸 크기 상한 초과 · 본문이 응답 JSON이 아님) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다).
             // decode가 null = 모든 칸이 온전하지만 이 인스턴스가 쓰지 않는 값(담은 형태가 설정과 다름) — 실패가 아닌 미스
             val entry = raw?.let { form.decode(scheduleId, it) }
             if (entry != null && entry.epoch == current && readAt.isBefore(entry.readAt.plus(ttl))) return respond(entry.value, entry.readAt, fromCache)
@@ -217,13 +217,16 @@ class SeatMapView(
     )
 
     /**
-     * bytes: `seatmap-bytes:{회차}` = `{회차} {초기화 세대} {읽기 시작 시각 ISO-8601} {gzip|identity} {본문 바이트 수} {본문 CRC32 16진} {본문}` — 공백으로 일곱 칸.
+     * bytes: `seatmap-bytes:{회차}` = `{회차} {초기화 세대} {읽기 시작 시각 ISO-8601} {gzip|identity} {본문 바이트 수} {무결성 CRC32 16진} {본문}` — 공백으로 일곱 칸.
+     * 무결성 = CRC32(머리 다섯 칸을 값에 적힌 글자 그대로 공백으로 이은 `{회차} {세대} {시각} {형태} {길이} `(끝 공백 포함 · UTF-8) 다음에 담은 본문 바이트)
+     * ([valueCrc]) — 머리 칸 한 글자가 바뀐 값도 손상이다. 본문만 덮던 옛 값은 무결성이 맞지 않아 get 실패 → DB가 지금 형식으로 다시 담는다.
      * 값은 자기 회차를 담는다 — 값의 회차가 키의 회차와 다르면(다른 회차 키에 쓴 값) 읽을 수 없는 값이다. 회차 칸이 없는 옛 형식(여섯 칸)도 읽을 수 없는 값이다
      * (둘째 칸이 시각이라 세대로 읽히지 않는다 — get 실패 → DB가 지금 형식으로 다시 담는다).
      * 본문 = 담은 형태 하나(gzip이면 base64 · identity면 JSON 문자열 그대로 — UTF-8 왕복이 바이트를 보존한다). 키를 objects와 나눈다(형태를 바꿔 다시 띄워도
      * 남은 objects 값을 읽을 수 없는 값으로 세지 않게). 담은 형태가 이 인스턴스 설정(bytes-encoding)과 다른 값(셀을 바꿔 다시 띄울 때 TTL 안에 남은 값)은
      * 적중으로 쓰지 않고 미스로 본다 — DB에서 지금 형태로 다시 담는다(그 셀의 전송 형태 하나만 쓴다). 손상이 아니므로 get 실패로 세지 않는다.
-     * 검사 순서(하나라도 실패 = 읽을 수 없는 값 → get 실패 → DB): ① 칸 — 회차(키와 같음) · 세대 · 시각 · 형태 표지 · base64 · 본문 길이와 CRC32(값에 실린 것과 비교 ·
+     * 검사 순서(하나라도 실패 = 읽을 수 없는 값 → get 실패 → DB): ① 칸 — 회차(키와 같음) · 세대 · 시각 · 형태 표지 · 길이 칸이 본문 크기 상한([GUNZIP_LIMIT]) 이하 ·
+     * 본문 글자 수가 길이 칸과 맞을 수 있음(base64 디코딩 · 바이트 변환 전에 — 큰 값을 바이트로 바꾸지 않는다) · base64 · 본문 길이와 무결성(값에 실린 것과 비교 ·
      * 압축을 풀지 않는다). 매번 본다. ② 본문 내용 — 이 인스턴스가 처음 보는 값만([verified]에 없을 때): 본문(gzip이면 끝까지 푼 것 — [gunzipWhole] · 풀어 낸 크기 상한 [GUNZIP_LIMIT])이
      * objects 응답과 같은 JSON인가([requireSeatMapJson] — 좌석 목록으로 읽힘 · `seatId` 오름차순 · 중복 없음 · 같은 ObjectMapper로 다시 쓴 바이트가 본문과 같음).
      * 통과한 값은 기억하고 같은 값의 다음 적중부터는 ②를 하지 않는다 — 이 인스턴스가 적재한 값은 적재할 때 기억한다(자기가 만든 값). 그래서 적중 경로에 더해지는
@@ -239,10 +242,11 @@ class SeatMapView(
         ::toBody,
         { scheduleId, v ->
             val b = v.value
-            val crc = crc32(b.bytes)
+            val head = "$scheduleId ${v.epoch} ${v.readAt} ${if (b.gzipped) GZIP else IDENTITY} ${b.bytes.size}"
+            val crc = valueCrc(head, b.bytes)
             remember(VerifiedValue(scheduleId, v.epoch, v.readAt, b.gzipped, b.bytes.size, crc))
             val text = if (b.gzipped) Base64.getEncoder().encodeToString(b.bytes) else String(b.bytes, Charsets.UTF_8)
-            "$scheduleId ${v.epoch} ${v.readAt} ${if (b.gzipped) GZIP else IDENTITY} ${b.bytes.size} ${crc.toString(16)} $text"
+            "$head ${crc.toString(16)} $text"
         },
         { scheduleId, raw ->
             val parts = raw.split(' ', limit = 7)
@@ -255,9 +259,14 @@ class SeatMapView(
                 IDENTITY -> false
                 else -> throw IllegalArgumentException("좌석 맵 bytes 값의 형태를 모른다: ${parts[3]}")
             }
-            val bytes = if (gzipped) Base64.getDecoder().decode(parts[6]) else parts[6].toByteArray(Charsets.UTF_8)
-            val crc = crc32(bytes)
-            require(bytes.size == parts[4].toInt() && crc == parts[5].toLong(16)) { "좌석 맵 bytes 값이 손상됐다(길이 · CRC32 불일치)" }
+            val size = parts[4].toInt()
+            require(size in 0..GUNZIP_LIMIT) { "좌석 맵 bytes 값의 본문 길이($size)가 본문 크기 상한($GUNZIP_LIMIT)을 벗어난다" }
+            // 바이트로 바꾸기 전에 글자 수로 거른다 — base64는 길이가 정해져 있고(4 × ⌈n/3⌉) · UTF-8은 글자 하나가 1바이트 이상이다
+            val text = parts[6]
+            require(if (gzipped) text.length.toLong() == 4L * ((size + 2) / 3) else text.length <= size) { "좌석 맵 bytes 값의 본문 글자 수가 길이 칸($size)과 맞지 않는다" }
+            val bytes = if (gzipped) Base64.getDecoder().decode(text) else text.toByteArray(Charsets.UTF_8)
+            val crc = valueCrc(parts.subList(0, 5).joinToString(" "), bytes)
+            require(bytes.size == size && crc == parts[5].toLong(16)) { "좌석 맵 bytes 값이 손상됐다(길이 · 무결성 불일치)" }
             val seen = VerifiedValue(scheduleId, epoch, readAt, gzipped, bytes.size, crc)
             if (seen !in verified) {
                 SeatMapTestHooks.beforeContentCheck?.invoke(scheduleId)
@@ -270,7 +279,7 @@ class SeatMapView(
         },
     )
 
-    /** 내용 검사를 통과한 Redis bytes 값의 식별(형태 공통 — [verified]) */
+    /** 내용 검사를 통과한 Redis bytes 값의 식별(형태 공통 — [verified]) · [crc]는 머리 칸과 본문을 덮는 무결성([valueCrc]) */
     private data class VerifiedValue(val scheduleId: Long, val epoch: Long, val readAt: Instant, val gzipped: Boolean, val size: Int, val crc: Long)
 
     /**
@@ -350,13 +359,18 @@ class SeatMapView(
         /** Redis bytes 값의 내용 검사 기억 상한(최근 넣은 순서 — [verified]) */
         internal const val VERIFIED_VALUES_LIMIT = 1024
         /**
-         * Redis bytes 값의 gzip 본문을 풀어 낸 크기 상한([gunzipWhole]).
+         * Redis bytes 값의 본문 크기 상한 — 형태와 무관하다: 값의 길이 칸(identity면 담긴 JSON 바이트 수 · gzip이면 담긴 gzip 바이트 수 — 바이트로 바꾸기 전에 본다)과
+         * gzip을 풀어 낸 크기([gunzipWhole]) 모두 이 이하여야 한다.
          * ponytail: 16 MiB = 1만 석 맵 JSON(약 700KB)의 약 23배 — 이 앱이 적재하는 맵은 이보다 훨씬 작고, 넘는 값은 쓰는 쪽 결함이나 손상으로 본다(명세 M9 '비정상으로 큰 값').
          * 값을 처음 볼 때 한 번 풀고(내용 검사) 푼 바이트를 들고 있으므로 이 크기가 검사 한 번의 힙 상한이다. 회차가 이보다 큰 맵을 내야 하면 설정 옵션으로 올린다.
          */
         internal const val GUNZIP_LIMIT = 16 * 1024 * 1024
 
         private fun crc32(b: ByteArray): Long = CRC32().apply { update(b) }.value
+
+        /** Redis bytes 값의 무결성 — CRC32(머리 다섯 칸 [head] + 공백 하나(UTF-8) 다음에 담은 본문 [body]) */
+        private fun valueCrc(head: String, body: ByteArray): Long =
+            CRC32().apply { update("$head ".toByteArray(Charsets.UTF_8)); update(body) }.value
 
         /**
          * gzip 본문을 끝까지 푼다(RFC 1952 한 덩이) — 머리 10바이트(GZIPOutputStream이 쓰는 그대로: ID1 `1f` · ID2 `8b` · CM `08` deflate · FLG `00` 덧붙인 칸 없음) ·

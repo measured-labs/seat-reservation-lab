@@ -10,7 +10,6 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.context.annotation.Import
 import org.springframework.data.redis.core.StringRedisTemplate
 import org.springframework.test.context.TestPropertySource
-import java.util.zip.CRC32
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -68,7 +67,8 @@ class SeatMapBytesRedisIdentityTest : SeatMapBytesBase() {
         val json = objectsBytes(adapter, view.readDb(s))
         assertContentEquals(json, mapRaw().contentAsByteArray)
         val parts = assertNotNull(redis.opsForValue().get(key())).split(' ', limit = 7)
-        assertEquals(listOf(s.toString(), "0", clock.instant().toString(), "identity", json.size.toString(), CRC32().apply { update(json) }.value.toString(16)), parts.take(6))
+        val head = listOf(s.toString(), "0", clock.instant().toString(), "identity", json.size.toString())
+        assertEquals(head + bytesValueCrc(head.joinToString(" "), json), parts.take(6), "무결성은 머리 다섯 칸 + 본문을 덮는다")
         assertContentEquals(json, parts[6].toByteArray())
         val hit = requests("redis", "cache")
         val gz = gzipRaw()

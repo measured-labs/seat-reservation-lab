@@ -8,6 +8,8 @@ import org.springframework.http.MediaType
 import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
 import org.springframework.mock.http.MockHttpOutputMessage
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter
+import java.util.Base64
+import java.util.zip.CRC32
 import java.util.zip.GZIPInputStream
 import kotlin.test.assertFalse
 
@@ -18,6 +20,19 @@ const val ENCODING_IDENTITY = "seat.seat-map.bytes-encoding=identity"
 const val ENCODING_GZIP = "seat.seat-map.bytes-encoding=gzip"
 const val COMPRESSION_ON = "server.compression.enabled=true"
 const val COMPRESSION_OFF = "server.compression.enabled=false"
+
+/** Redis bytes 값의 무결성 칸(16진) — CRC32(머리 다섯 칸 [head] `{회차} {세대} {시각} {형태} {길이}` + 공백 하나(UTF-8) 다음에 담은 본문 [stored]) */
+fun bytesValueCrc(head: String, stored: ByteArray): String =
+    CRC32().apply { update("$head ".toByteArray(Charsets.UTF_8)); update(stored) }.value.toString(16)
+
+/** Redis bytes 값 — 머리 다섯 칸 · 무결성(머리 칸과 [stored]에 맞춘다) · 본문 글자([text] — 기본은 형태대로 base64 또는 UTF-8 그대로) */
+fun bytesValue(
+    scheduleId: Any, epoch: Any, readAt: Any, form: String, stored: ByteArray, size: Any = stored.size,
+    text: String = if (form == "gzip") Base64.getEncoder().encodeToString(stored) else String(stored, Charsets.UTF_8),
+): String {
+    val head = "$scheduleId $epoch $readAt $form $size"
+    return "$head ${bytesValueCrc(head, stored)} $text"
+}
 
 fun isGzip(b: ByteArray) = b.size >= 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()
 
