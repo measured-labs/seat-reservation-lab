@@ -1,6 +1,7 @@
 // ADR-019 시나리오 map19(측정 명세 docs/plans/2026-11-22/adr-019-measurement · 하네스 설계 §4 · 계약 k6/ADR-019/INTERFACE.md §3).
 // 모든 값은 환경변수(run19.sh가 plan19.py --render의 k6.env + BASE_URL · OUT_DIR · CLOCK_OFFSET_MS를 넘긴다 — 기본값에 기대지 않는다).
 //   보는 사용자(view<i>): 계단 i마다 constant-arrival-rate(STEPS[i]/s · STEP_S초 · 시작 = i × STEP_S) — GET /api/schedules/{s}/seats.
+//     resource(자원 계단)는 계단 하나(목표 부하 T) · tfind(T 찾기)는 도착률 계단 여럿 · sse는 계단 없음(고르는 사용자만 — 저속 쓰기).
 //     ACCEPT_GZIP=1이면 Accept-Encoding: gzip · 0이면 그 머리를 보내지 않는다. 응답은 계단별 지표로만 모은다(INTERFACE §3.1 — 요청마다 줄을 쓰지 않는다).
 //     화면 나이 표본(SAMPLE_EVERY > 0): 반복 번호 mod SAMPLE_EVERY == 0인 응답을 파싱해 '팔린 좌석 id + 받은 시각'을 한 줄(k:'v')로 남긴다.
 //   고르는 사용자(pick): W_RATE/s · 단계 전체 — 맵 조회(k:'m') → 생각 시간 U[THINK_MIN_S, THINK_MAX_S] → 맵에서 빈자리로 본 좌석 중 앞쪽 PICK_TOP_K개 가운데 하나 →
@@ -43,7 +44,7 @@ const SEED = E('SEED');
 const GRACE_S = N('GRACE_S');
 const VIEW_VUS = E('VIEW_VUS') === '' ? [] : E('VIEW_VUS').split(',').map((x) => x.split(':').map(Number));
 const PICK_VUS = E('PICK_VUS').split(':').map(Number);
-if (!['wall', 'fixed', 'sse', 'warmup'].includes(STAGE)) throw new Error(`STAGE ${STAGE}`);
+if (!['resource', 'tfind', 'sse', 'warmup'].includes(STAGE)) throw new Error(`STAGE ${STAGE}`);
 if (VIEW_VUS.length !== STEPS.length) throw new Error('VIEW_VUS 개수 ≠ STEPS 개수');
 for (let i = 1; i < STEPS.length; i++) if (!(STEPS[i] > STEPS[i - 1])) throw new Error('STEPS는 오름차순');
 

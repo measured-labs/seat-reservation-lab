@@ -3,7 +3,7 @@
 
     decode19.py <회차 폴더> [반복 수]   → <회차>/decode.json 을 쓰고 같은 JSON을 표준 출력에
 
-입력 = <회차>/samples/ — run19.sh가 고정 부하 중 curl로 받은 실제 응답(원본 바이트 — curl은 --compressed 없이 받아 gzip을 풀지 않는다 · 머리 제외 본문)
+입력 = <회차>/samples/ — run19.sh가 자원 계단(resource) 회차 부하 중 curl로 받은 실제 응답(원본 바이트 — curl은 --compressed 없이 받아 gzip을 풀지 않는다 · 머리 제외 본문)
   index.jsonl 줄 {i, t_ms, code, size, ce, time_total, time_starttransfer} · s<i>.body.
 측정(부하가 끝난 뒤 · PC에서 · 부하와 섞이지 않게): 표본마다 반복 n번 — 해제(gzip이면 gzip.decompress · 아니면 0) · JSON 파싱(json.loads) 각각 ns 시계.
 집계 = 모든 표본의 반복을 합친 p50 · p99(ms) · 본문 바이트(전송 · JSON) 중앙값. 파싱 시간은 Python json의 값이다 — 브라우저 · 앱 파서의 절대값이 아니라 셀 사이 비교용."""

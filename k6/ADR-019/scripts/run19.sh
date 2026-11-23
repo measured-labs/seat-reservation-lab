@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# ADR-019 회차 실행기 — (단계 wall · fixed · sse) × 셀 × 회차 하나(하네스 설계 §3 · 계약 k6/ADR-019/INTERFACE.md). ADR-018 run18.sh의 방식을 따른다(동결 · 해시 · 배포 ·
+# ADR-019 회차 실행기 — 회차 하나(하네스 설계 §3 · §4(재합의 3) · 계약 k6/ADR-019/INTERFACE.md): 자원 계단 resource = (셀, 앱 CPU c, 회차) · SSE sse = 연결 계단 하나 ·
+#   T 찾기 tfind = none-gzip × 최대 계단 앱 CPU의 조회 도착률 계단 1벌(dry-run 도구 — --smoke만). ADR-018 run18.sh의 방식을 따른다(동결 · 해시 · 배포 ·
 #   이미지 고정 · 시계 차 · 덤프 · 무효 사유 · 결과 폴더) — 파일은 ADR-019용이다. 흐름:
 #   내리기(이 프로젝트 컨테이너 · 볼륨) → 이미지 확인(앱 · DB · Redis) → 기동(compose.map19.yml — 셀 손잡이 · 응답 압축) → health → 앱 1개 확인 →
 #   reset(1 × 1만 석) → 예열(map19 warmup) → 시드 reset(1 × 1만 석 — 캐시 · Redis · SSE도 비워진다) → 시계 차 → 시드 확인 · 설정 수집 · 실효 설정 대조(plan19 --config-check) →
-#   표본기(docker stats 1초 · PC 5초) → 스냅숏 before → 부하(wall · fixed = map19 · sse = sse19 연결 → 저속 쓰기 map19) → 스냅숏 after → 정합성 → DB 덤프 → 로그 →
-#   compose 내리기(볼륨까지 — Redis 값도 회차마다 비움) → 해제 · 파싱 측정(decode19 — fixed) → 판정(summarize19.py --rep → status).
+#   표본기(docker stats 1초 · PC 5초) → 스냅숏 before → 부하(resource · tfind = map19 · sse = sse19 연결 → 저속 쓰기 map19) → 스냅숏 after → 정합성 → DB 덤프 → 로그 →
+#   compose 내리기(볼륨까지 — Redis 값도 회차마다 비움) → 해제 · 파싱 측정(decode19 — resource) → 판정(summarize19.py --rep → status).
+#   앱 CPU = compose APP_CPUS(plan19 --render의 res — resource는 --cpus 계단 값 · sse · tfind는 최대 계단) · 실효 값은 NanoCpus · system.cpu.count로 대조(설정 대조).
 #
-#   scripts/run19.sh --sha <SHA> --images <images.json> --stage wall|fixed|sse --cell <셀> --rep <k> --id <캠페인 id> [--attempt n] [--fixed-rate R]
+#   scripts/run19.sh --sha <SHA> --images <images.json> --stage resource|sse|tfind --cell <셀> --rep <k> --id <캠페인 id> [--cpus c(resource 필수)] [--attempt n]
 #       [--k6-bin k6] [--worktree] [--results-root <폴더>] [--dry-run] [--simulate] [--smoke [--over '<json>']] [--local]
 #   scripts/run19.sh --prepare-image --sha <SHA> --out <images.json> [--worktree] [--local]   (앱 이미지 빌드(없을 때만) · DB · Redis 받기 → 이미지 ID 고정)
 #   scripts/run19.sh --down --sha <SHA> [--worktree] [--local]                               (이 프로젝트 스택 · 볼륨 내리기 — campaign19.sh 끝)
 #     --smoke  = 측정 전 고정 값을 정하는 스모크(FIXED 관문 예외 · id는 smoke19-로 시작 · 캠페인 안에서는 거부 · --over = plan19 --render --over).
 #     --local  = 이 PC의 docker로(.164 대신 — 로컬 검증 전용 · --smoke --worktree 필요): ssh를 로컬 셸로 바꾸는 감싸개를 PATH 앞에 둔다(배포 폴더 = $LOCAL19_HOME/<REMOTE_BASE>) ·
 #                compose 프로젝트 = seatlab19local(다른 프로젝트를 건드리지 않는다) · db 포트 공개를 뺀다(compose.local19.yml). 환경 LOCAL19_HOME(필수).
-#     결과 = <results-root 기본 k6/ADR-019/results>/<id>/<단계>/<셀>/rep<k>/ · --attempt n(>1)은 앞 시도를 rep<k>.attempt<n−1>로 옮긴다.
+#     --stage tfind는 --smoke(또는 --dry-run · --simulate)로만 — 값을 정하는 도구라 캠페인 단계가 아니다.
+#     결과 = <results-root 기본 k6/ADR-019/results>/<id>/<단계>/<자리>/rep<k>/(자리 = resource <셀>/c<앱 CPU> · 그 밖 <셀>) · --attempt n(>1)은 앞 시도를 rep<k>.attempt<n−1>로 옮긴다.
 #   status: ok · invalid:<사유,…> · defect:consistency(정합성 위반 — 재측정하지 않음 · 멈추고 보고). plan19.py FIXED가 False면 실제 실행을 거부한다(--dry-run · --simulate · --smoke만).
 set -uo pipefail
 
@@ -49,13 +52,13 @@ fi
 source "$S14/lib14.sh"
 set +e
 
-SHA="" IMAGES="" STAGE="" CELL="" REP="" CID="" ATTEMPT=1 WORKTREE=0 K6_BIN=k6 RESULTS_ROOT="" SMOKE=0 OVER="" PREPARE=0 IMG_OUT="" DOWN=0 FRATE=""
+SHA="" IMAGES="" STAGE="" CELL="" REP="" CID="" ATTEMPT=1 WORKTREE=0 K6_BIN=k6 RESULTS_ROOT="" SMOKE=0 OVER="" PREPARE=0 IMG_OUT="" DOWN=0 CPUS=""
 while (( $# )); do
   case "$1" in
     --sha) SHA="$2"; shift 2 ;; --images) IMAGES="$2"; shift 2 ;; --stage) STAGE="$2"; shift 2 ;; --cell) CELL="$2"; shift 2 ;;
     --rep) REP="$2"; shift 2 ;; --id) CID="$2"; shift 2 ;; --attempt) ATTEMPT="$2"; shift 2 ;; --worktree) WORKTREE=1; shift ;;
     --k6-bin) K6_BIN="$2"; shift 2 ;; --results-root) RESULTS_ROOT="$2"; shift 2 ;; --smoke) SMOKE=1; shift ;; --over) OVER="$2"; shift 2 ;;
-    --prepare-image) PREPARE=1; shift ;; --out) IMG_OUT="$2"; shift 2 ;; --down) DOWN=1; shift ;; --fixed-rate) FRATE="$2"; shift 2 ;;
+    --prepare-image) PREPARE=1; shift ;; --out) IMG_OUT="$2"; shift 2 ;; --down) DOWN=1; shift ;; --cpus) CPUS="$2"; shift 2 ;;
     --dry-run|--simulate|--local) shift ;;
     *) echo "unknown arg $1" >&2; exit 2 ;;
   esac
@@ -126,14 +129,16 @@ if (( DOWN )); then
 fi
 
 # ---- 인자 · 계획 ---------------------------------------------------------------------------------------------------------------------
-[[ "$STAGE" =~ ^(wall|fixed|sse)$ && "$REP" =~ ^[1-3]$ && "$ATTEMPT" =~ ^[1-9]$ && -n "$CID" && -n "$CELL" ]] \
-  || { echo "--stage wall|fixed|sse --cell <셀> --rep 1..3 --id <id> 필수" >&2; exit 2; }
+[[ "$STAGE" =~ ^(resource|sse|tfind)$ && "$REP" =~ ^[1-3]$ && "$ATTEMPT" =~ ^[1-9]$ && -n "$CID" && -n "$CELL" ]] \
+  || { echo "--stage resource|sse|tfind --cell <셀> --rep 1..3 --id <id> 필수" >&2; exit 2; }
+[[ "$STAGE" != resource || "$CPUS" =~ ^[0-9]+$ ]] || { echo "resource 단계는 --cpus <앱 CPU 계단 값>(정수)이 필요하다" >&2; exit 2; }
+[[ "$STAGE" != tfind ]] || (( SMOKE || DRY || SIM )) || { echo "tfind(T 찾기)는 dry-run 도구 — --smoke로만" >&2; exit 2; }
 if (( SMOKE )); then
   [[ "${CAMPAIGN19:-0}" != 1 ]] || { echo "--smoke는 캠페인 안에서 쓸 수 없다" >&2; exit 2; }
   [[ "$CID" == smoke19-* ]] || { echo "--smoke의 --id는 smoke19-로 시작해야 한다" >&2; exit 2; }
 fi
 [[ -z "$OVER" ]] || (( SMOKE )) || { echo "--over는 --smoke 전용" >&2; exit 2; }
-PLAN_JSON="$(python3 -I "$S19/plan19.py" --render --stage "$STAGE" --cell "$CELL" --rep "$REP" ${FRATE:+--fixed-rate "$FRATE"} ${OVER:+--over "$OVER"})" || exit 2
+PLAN_JSON="$(python3 -I "$S19/plan19.py" --render --stage "$STAGE" --cell "$CELL" --rep "$REP" ${CPUS:+--cpus "$CPUS"} ${OVER:+--over "$OVER"})" || exit 2
 (( SMOKE )) && PLAN_JSON="$(jq -c '. + {smoke: true}' <<< "$PLAN_JSON")"
 P() { jq -r "$1" <<< "$PLAN_JSON"; }
 if (( ! DRY && ! SIM && ! SMOKE )) && [[ "$(P .fixed)" != true ]]; then
@@ -152,14 +157,16 @@ APP_ENV19="$(P '.app_env | to_entries | map("\(.key)=\(.value)") | join(" ")')"
 if (( LOCAL )); then RES_ENV19="${RES_ENV19:-$(P '.res_local | to_entries | map("\(.key)=\(.value)") | join(" ")')}"
 else RES_ENV19="${RES_ENV19:-$(P '.res | to_entries | map("\(.key)=\(.value)") | join(" ")')}"; fi
 K6_ENV_Q=(); while IFS= read -r kv; do K6_ENV_Q+=("$kv"); done < <(P '.k6.env | to_entries[] | "\(.key)=\(.value)"')
-OUT_ROOT="${RESULTS_ROOT:-$ADR19_DIR/results}/$CID"; DIR="$OUT_ROOT/$STAGE/$CELL/rep$REP"
+APP_CPUS19="$(P .cpus)" SLOT="$(P .slot)"
+OUT_ROOT="${RESULTS_ROOT:-$ADR19_DIR/results}/$CID"; DIR="$OUT_ROOT/$STAGE/$SLOT/rep$REP"
 SEATS=$(P .seed.seats)
 if (( DRY )); then
-  echo "# dry-run — 단계 $STAGE · 셀 $CELL · 회차 $REP · 시도 $ATTEMPT · 하네스 $HARNESS · 배포 $DEPLOY_ID · 프로젝트 $PROJECT19 · FIXED $(P .fixed)"
+  echo "# dry-run — 단계 $STAGE · 셀 $CELL · 앱 CPU $APP_CPUS19 · 회차 $REP · 시도 $ATTEMPT · 하네스 $HARNESS · 배포 $DEPLOY_ID · 프로젝트 $PROJECT19 · FIXED $(P .fixed)"
   echo "결과 폴더: $DIR"
   echo "compose: $(compose19)"
   echo "env: $(APP_TAG=$SHA env19)"
   echo "기대 설정: $(P '.expected_config | tojson')"
+  echo "자원: $( (( LOCAL )) && P '.res_local | to_entries | map("\(.key)=\(.value)") | join(" ")' || P '.res | to_entries | map("\(.key)=\(.value)") | join(" ")')"
   echo "k6: ${K6_ENV_Q[*]} BASE_URL=$BASE_URL CLOCK_OFFSET_MS=<k6 직전 시계 차> $K6_BIN run <트리>/$(P .k6.script)"
   echo "부하: 계단 $(P '.steps | tojson')/s × $(P .step_s)초(앞 $(P .warm_s)초 판정 제외) · 쓰기 $(P .w_rate)/s · 표본 1/$(P .sample_every) · SSE $(P '.sse | tojson') · 회차 추정 $(P .est_s)초"
   exit 0
@@ -169,11 +176,18 @@ if (( SIM )); then   # campaign19.sh 시험용 — 서버 접속 없음(run18 --
     if (( ATTEMPT > 1 )) && [[ ! -e "$DIR.attempt$((ATTEMPT - 1))" ]]; then mv "$DIR" "$DIR.attempt$((ATTEMPT - 1))"; else echo "$DIR 이미 있다" >&2; exit 2; fi
   fi
   mkdir -p "$DIR"; echo "$PLAN_JSON" | jq . > "$DIR/plan.json"
-  st=ok; [[ -n "${SIM_PLAN:-}" && -s "$SIM_PLAN" ]] && { v=$(grep -m1 -F "$STAGE:$REP:$CELL:$ATTEMPT=" "$SIM_PLAN" | cut -d= -f2-); [[ -n "$v" ]] && st="$v"; }
-  jq -n --arg sha "$SHA" --arg g "$STAGE" --arg c "$CELL" --argjson r "$REP" --argjson a "$ATTEMPT" --arg hh "${HH_SRC:-}" \
-    '{sha: $sha, stage: $g, cell: $c, rep: $r, attempt: $a, rerun: ($a > 1), harness_hash: $hh, simulated: true}' > "$DIR/meta.json"
+  # sim-plan 줄 "<단계>:<회차>:<자리>:<시도>=<값>" — 값 pass · fail(resource: status ok + 판정) · skip(status 없음) · 그 밖은 status 그대로. 줄이 없으면 resource는 fail · 그 밖은 ok
+  st=ok; [[ "$STAGE" == resource ]] && st=fail
+  [[ -n "${SIM_PLAN:-}" && -s "$SIM_PLAN" ]] && { v=$(grep -m1 -F "$STAGE:$REP:$SLOT:$ATTEMPT=" "$SIM_PLAN" | cut -d= -f2-); [[ -n "$v" ]] && st="$v"; }
+  jq -n --arg sha "$SHA" --arg g "$STAGE" --arg c "$CELL" --argjson r "$REP" --argjson a "$ATTEMPT" --arg hh "${HH_SRC:-}" --argjson cpu "$APP_CPUS19" \
+    '{sha: $sha, stage: $g, cell: $c, cpus: $cpu, rep: $r, attempt: $a, rerun: ($a > 1), harness_hash: $hh, simulated: true}' > "$DIR/meta.json"
+  if [[ "$st" == pass || "$st" == fail ]]; then
+    jq -n --arg g "$STAGE" --arg c "$CELL" --argjson r "$REP" --argjson cpu "$APP_CPUS19" --argjson p "$( [[ "$st" == pass ]] && echo true || echo false)" \
+      '{status: "ok", stage: $g, cell: $c, rep: $r, cpus: $cpu, simulated: true, resource: {cpus: $cpu, pass: $p}}' > "$DIR/summary19.json"
+    st=ok
+  fi
   [[ "$st" == skip ]] || echo "$st" > "$DIR/status"
-  echo "$(date -Is) $STAGE $CELL rep$REP attempt$ATTEMPT ${st} (simulated)" >> "$OUT_ROOT/MATRIX.log"
+  echo "$(date -Is) $STAGE $SLOT rep$REP attempt$ATTEMPT ${st} (simulated)" >> "$OUT_ROOT/MATRIX.log"
   exit 0
 fi
 (( $(date -u +%s) < $(date -u -d 2026-12-31T09:00:00Z +%s) )) || { echo "2026-12-31T09:00Z 이후 — 시드 회차가 측정 중 마감될 수 있다" >&2; exit 2; }
@@ -213,10 +227,10 @@ finish19() {
   jq -n --arg sha "$SHA" --arg harness "$HARNESS" --arg g "$STAGE" --arg c "$CELL" --argjson r "$REP" --argjson a "$ATTEMPT" \
         --arg started "$STARTED" --arg ended "$(date -Is)" --arg k6 "$("$K6_BIN" version 2>/dev/null | head -1)" --arg k6sha "$(sha256sum "$(command -v "$K6_BIN")" 2>/dev/null | cut -d' ' -f1)" \
         --arg app "$APP_ENV19" --arg res "$RES_ENV19" --arg k6env "${K6_ENV_Q[*]}" --arg hh "${HH_SRC:-}" --arg img "$APP_ID" --arg proj "$PROJECT19" \
-        --argjson loc "$LOCAL" --argjson sm "$SMOKE" --arg fr "$FRATE" --arg py "$(python3 --version 2>&1)" \
+        --argjson loc "$LOCAL" --argjson sm "$SMOKE" --argjson cpu "$APP_CPUS19" --arg slot "$SLOT" --arg py "$(python3 --version 2>&1)" \
     '{sha: $sha, harness: $harness, stage: $g, cell: $c, rep: $r, attempt: $a, rerun: ($a > 1), started: $started, ended: $ended,
       k6_version: $k6, k6_sha256: $k6sha, python: $py, app_env: $app, res_env: $res, k6_env: $k6env, harness_hash: $hh, app_image_id: $img,
-      project: $proj, fixed_rate: ($fr | tonumber? // null), local: ($loc == 1), smoke: ($sm == 1)}' > "$DIR/meta.json.tmp" \
+      project: $proj, app_cpus: $cpu, slot: $slot, local: ($loc == 1), smoke: ($sm == 1)}' > "$DIR/meta.json.tmp" \
     && mv "$DIR/meta.json.tmp" "$DIR/meta.json" || { hreason meta-write-failed; st="invalid:meta-write-failed"; }
   bash "$S14/pclink14.sh" "$STARTED_EPOCH" "$(( $(date +%s) + 1 ))" > "$DIR/pc-link.json" 2>>"$DIR/errors.log" || echo "$(date -Is) pclink14 실패 rc=$?" >> "$DIR/errors.log"
   if [[ -z "$st" ]]; then
@@ -225,8 +239,8 @@ finish19() {
     (( src == 0 )) && [[ "$st" =~ ^(ok|invalid:|defect:) ]] || st="invalid:summarize-failed"
   fi
   echo "$st" > "$DIR/status"
-  echo "$(date -Is) $STAGE $CELL rep$REP attempt$ATTEMPT $st" >> "$MATRIX_LOG"
-  log "$STAGE $CELL rep$REP → $st"
+  echo "$(date -Is) $STAGE $SLOT rep$REP attempt$ATTEMPT $st" >> "$MATRIX_LOG"
+  log "$STAGE $SLOT rep$REP → $st"
 }
 abort19() {
   hreason "$1"
@@ -280,21 +294,33 @@ def f(t):
     return {"content_encoding": ce, "body_bytes": int(size), "status": int(code)}
 print(json.dumps({"gzip_req": f(sys.argv[1]), "plain_req": f(sys.argv[2])}))' "$g" "$p"
 }
-app_config19() {   # configprops(seat.seat-map · server · seat.hold · hikari — 비밀 제외) · 컨테이너 자원 · 앱 nofile → app-config.json
-  local props containers nofile
-  props=$(actuator configprops | jq -c '[.contexts[].beans[] | select(.prefix | test("^(seat\\.seat-map|seat\\.hold|server(\\..+)?|spring\\.datasource\\.hikari)$"))
+act19() { curl -fsS --max-time 60 "$BASE_URL/actuator/$1"; }   # 하네스 자신의 조회 — 작은 앱 CPU 계단에서도 판정 밖 시간 초과로 무효가 되지 않게(lib.sh actuator는 10초)
+quiet19() {   # 인자: 표지 — 앱이 밀린 요청을 다 처리할 때까지(health 응답 < 1초가 3번 연속 · 상한 180초). 작은 앱 CPU에서 예열 · 부하의 밀린 요청이 다음 절차로 넘어가지 않게
+  local t0 n=0 t; t0=$(date +%s)
+  while (( $(date +%s) - t0 < 180 )); do
+    t=$(curl -s -o /dev/null --max-time 10 -w '%{time_total}' "$BASE_URL/actuator/health" 2>/dev/null)
+    if awk -v t="${t:-99}" 'BEGIN { exit !(t < 1.0) }'; then n=$((n + 1)); (( n >= 3 )) && break; else n=0; fi
+    sleep 1
+  done
+  echo "$(date -Is) quiet $1: $(( $(date +%s) - t0 ))초 · 연속 빠른 응답 $n" >> "$DIR/quiet.log"
+}
+app_config19() {   # configprops(seat.seat-map · server · seat.hold · hikari — 비밀 제외) · 컨테이너 자원 · 앱 nofile · JVM이 보는 CPU 수 → app-config.json
+  local props containers nofile cpucnt
+  props=$(act19 configprops | jq -c '[.contexts[].beans[] | select(.prefix | test("^(seat\\.seat-map|seat\\.hold|server(\\..+)?|spring\\.datasource\\.hikari)$"))
       | {prefix, properties: (.properties | with_entries(select(.key | test("password|secret"; "i") | not)))}]') || return 1
   containers=$(remote "docker inspect ${PROJECT19}-app-1 ${PROJECT19}-db-1 ${PROJECT19}-redis-1 --format '{{json .Name}} {{json .HostConfig}} {{json .Image}}'" \
     | jq -Rsc 'split("\n") | map(select(length>0) | split(" ") as $p | {name: ($p[0]|fromjson), cpu: ($p[1:-1]|join(" ")|fromjson|.NanoCpus), mem: ($p[1:-1]|join(" ")|fromjson|.Memory), image: ($p[-1]|fromjson)})') || return 1
   nofile=$(remote "docker exec ${PROJECT19}-app-1 cat /proc/1/limits" 2>/dev/null | awk '/^Max open files/ { printf "{\"soft\":%s,\"hard\":%s}", $4, $5 }')
   jq -e 'type == "object"' <<< "${nofile:-null}" > /dev/null 2>&1 || nofile=null
   enc=$(encprobe19) || return 1
-  jq -n --argjson p "$props" --argjson k "$containers" --argjson nf "$nofile" --argjson enc "$enc" --argjson jto "$(remote "docker inspect ${PROJECT19}-app-1 --format '{{json .Config.Env}}'" | jq -c '[.[] | select(startswith("JAVA_TOOL_OPTIONS="))]')" \
-    '{configprops: $p, containers: $k, app_nofile: $nf, java_tool_options: $jto, encoding_probe: $enc}' > "$DIR/app-config.json"
+  cpucnt=$(act19 metrics/system.cpu.count | jq -c '[.measurements[] | select(.statistic == "VALUE") | .value][0] // null | if type == "number" then round else null end') || cpucnt=null
+  [[ -n "$cpucnt" ]] || cpucnt=null
+  jq -n --argjson p "$props" --argjson k "$containers" --argjson nf "$nofile" --argjson enc "$enc" --argjson cc "$cpucnt" --argjson jto "$(remote "docker inspect ${PROJECT19}-app-1 --format '{{json .Config.Env}}'" | jq -c '[.[] | select(startswith("JAVA_TOOL_OPTIONS="))]')" \
+    '{configprops: $p, containers: $k, app_nofile: $nf, java_tool_options: $jto, encoding_probe: $enc, system_cpu_count: $cc}' > "$DIR/app-config.json"
 }
 
 # ---- 기동 · 예열 · 시드 -------------------------------------------------------------------------------------------------------------
-log "ADR-019 $STAGE $CELL rep$REP attempt$ATTEMPT → $DIR (프로젝트 $PROJECT19)"
+log "ADR-019 $STAGE $CELL 앱 CPU $APP_CPUS19 rep$REP attempt$ATTEMPT → $DIR (프로젝트 $PROJECT19)"
 deploy19 < /dev/null || abort19 deploy-failed
 down19 >> "$DIR/compose.log" 2>&1 < /dev/null || abort19 compose-down-failed
 [[ "$(image_id "seatlab-app:$APP_TAG")" == "$APP_ID" ]] || abort19 cond-image-mismatch
@@ -311,14 +337,16 @@ k6env_of STAGE=warmup STEPS="$W_STEPS" STEP_S="$W_S" STEP_WARM_S=0 W_RATE="$W_W"
   VIEW_VUS="$(python3 -c "import math,sys; r=float(sys.argv[1]); p=max(10,math.ceil(r*0.65)); print(f'{p}:{2*p}')" "$W_STEPS")" PICK_VUS="60:120"
 env "${K6_RUN[@]}" CLOCK_OFFSET_MS=0 BASE_URL="$BASE_URL" OUT_DIR="$DIR/warmup" "$K6_BIN" run --quiet "$K6_SCRIPT" > "$DIR/warmup/k6.log" 2>&1 < /dev/null
 WARM_RC=$?; (( WARM_RC == 0 )) || abort19 warmup-failed
+quiet19 warmup
 RESET_TIMEOUT=600 reset_with_retry "$DIR" 1 "$SEATS" > "$DIR/seed.json" || abort19 seed-failed
 CLK0=$(clock_offset 2>>"$DIR/errors.log" < /dev/null)
 OFF_MS=$(jq -r 'if (.offset_s | type) == "number" then (.offset_s * 1000 | round) else "" end' <<< "${CLK0:-null}" 2>/dev/null)
 [[ "$OFF_MS" =~ ^-?[0-9]+$ ]] || abort19 clock-offset-bad
+quiet19 seed
 seedcheck19 > "$DIR/seed-check.json" 2>>"$DIR/errors.log" < /dev/null || hreason seed-check-failed
 jq -e --argjson n "$SEATS" '.schedules == 1 and .seats == $n and .available == $n and .holds == 0 and .reservations == 0' "$DIR/seed-check.json" > /dev/null 2>&1 || hreason seed-mismatch
 app_config19 2>>"$DIR/errors.log" < /dev/null || { rm -f "$DIR/app-config.json"; hreason app-config-failed; }
-python3 -I "$S19/plan19.py" --config-check "$CELL" "$DIR/app-config.json" > "$DIR/config-check.json" 2>>"$DIR/errors.log" || hreason cond-config-mismatch
+python3 -I "$S19/plan19.py" --config-check "$CELL" "$DIR/app-config.json" --cpus "$APP_CPUS19" > "$DIR/config-check.json" 2>>"$DIR/errors.log" || hreason cond-config-mismatch
 
 # ---- 부하 -------------------------------------------------------------------------------------------------------------------------
 POLL_PIDS="$(start_stats19 | xargs)"
@@ -349,7 +377,7 @@ if [[ "$STAGE" == sse ]]; then
   jq -n --argjson a "$T_SSE0" --argjson b "$T_OPENED" --argjson c "$T_W0" --argjson d "$T_W1" --argjson e "$(nowms)" \
     '{t_start_ms: $a, t_opened_ms: $b, t_write0_ms: $c, t_write1_ms: $d, t_stop_ms: $e}' > "$DIR/sse-window.json"
 else
-  if [[ "$STAGE" == fixed && "$(P .decode.samples)" -gt 0 ]]; then   # 해제 · 파싱 표본(실제 응답 원본 — 고정 부하 중 · 판정 제외 구간 뒤)
+  if [[ "$STAGE" == resource && "$(P .decode.samples)" -gt 0 ]]; then   # 해제 · 파싱 표본(실제 응답 원본 — 부하 중 · 판정 제외 구간 뒤)
     mkdir -p "$DIR/samples"
     ( sleep "$(awk -v w="$(P .warm_s)" 'BEGIN { print w + 5 }')"
       for i in $(seq 1 "$(P .decode.samples)"); do
@@ -373,6 +401,7 @@ fi
 jq -n --argjson t0 "$K6_T0" --argjson t1 "$K6_T1" --argjson rc "$K6_EXIT" --argjson off "$OFF_MS" \
   '{t0_ms: $t0, t1_ms: $t1, exit: $rc, clock_offset_ms_given: $off}' > "$DIR/k6-window.json"
 (( K6_EXIT == 0 )) || hreason "k6-exit-$K6_EXIT"
+quiet19 load
 [[ -f "$DIR/rows19.log" ]] && gzip -f "$DIR/rows19.log"
 CLK1=$(clock_offset 2>>"$DIR/errors.log" < /dev/null)
 jq -n --argjson b "${CLK0:-null}" --argjson a "${CLK1:-null}" '{before: $b, after: $a}' > "$DIR/clock-offset.json" 2>/dev/null || echo '{"before":null,"after":null}' > "$DIR/clock-offset.json"
@@ -385,6 +414,6 @@ dump19 > "$DIR/db-dump.json" 2>>"$DIR/errors.log" < /dev/null && jq -e 'type == 
 logs19
 gzip -f "$DIR/k6-stdout.log"
 down19 >> "$DIR/compose.log" 2>&1 < /dev/null || hreason compose-down-failed
-if [[ "$STAGE" == fixed ]]; then python3 -I "$S19/decode19.py" "$DIR" > /dev/null 2>>"$DIR/errors.log" || hreason decode-failed; fi
+if [[ "$STAGE" == resource ]]; then python3 -I "$S19/decode19.py" "$DIR" > /dev/null 2>>"$DIR/errors.log" || hreason decode-failed; fi
 python3 -I "$S19/stale19.py" "$DIR" > /dev/null 2>>"$DIR/errors.log" || hreason stale-failed
 finish19
