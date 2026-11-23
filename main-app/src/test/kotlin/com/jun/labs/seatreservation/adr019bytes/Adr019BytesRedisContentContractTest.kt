@@ -7,6 +7,8 @@ import com.jun.labs.seatreservation.RedisTestcontainersConfiguration
 import com.jun.labs.seatreservation.TestcontainersConfiguration
 import com.jun.labs.seatreservation.adr019.M19_REDIS_FAILURES
 import com.jun.labs.seatreservation.adr019.P19_REDIS
+import com.jun.labs.seatreservation.domain.ProductSchedule
+import com.jun.labs.seatreservation.domain.ProductSeat
 import com.jun.labs.seatreservation.domain.SeatStatus
 import com.jun.labs.seatreservation.support.IntegrationTest
 import com.jun.labs.seatreservation.support.PIN_A_OFF
@@ -25,11 +27,13 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment.RANDO
 import org.springframework.context.annotation.Import
 import org.springframework.data.redis.connection.DataType
 import org.springframework.data.redis.core.StringRedisTemplate
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.zip.Adler32
 import java.util.zip.CRC32
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -93,6 +97,9 @@ private class BytesValueCodec(
     val json: ByteArray,
     val description: String,
 ) {
+    /** 길이 · 무결성 칸이 한 번 푼 JSON을 보고 만들어졌는가(그러면 풀린 크기를 모르는 본문의 칸을 다시 계산할 수 없다) */
+    val usesJsonBasis: Boolean get() = Basis.JSON in lengthBases || integrityRules.any { it.first == Basis.JSON }
+
     /**
      * 원래 값에서 같은 칸을 만든 규칙이 여럿이면(예: crc32를 0으로 채운 hex · 채우지 않은 hex) 새 값에서도 모두 같은 칸을 만들 때만 쓴다 —
      * 갈리면 어느 것이 앱의 형식인지 알 수 없어 null(호출 쪽이 내용과 무관한 자리를 바꿔 다시 만든다).
@@ -182,7 +189,12 @@ private class BytesValueCodec(
  * 내용만 틀린 본문 하나 — [make](json = 담긴 JSON(그때의 objects 응답), gzip = gzip을 담는가, salt) → (담을 바이트, 길이 · 무결성이 볼 JSON).
  * [salt]는 같은 종류의 손상을 다른 바이트로 만들 때 쓴다(내용이 틀린 방식은 그대로 — 원소 자리 · 쓰레기 글자 · gzip 머리 OS 칸).
  */
-internal class ContentCorruption(val name: String, val make: (json: ByteArray, gzip: Boolean, om: ObjectMapper, salt: Int) -> Pair<ByteArray, ByteArray>)
+internal class ContentCorruption(
+    val name: String,
+    /** 길이 · 무결성 칸이 담은 바이트(또는 그 표현)만 보는 형식이어야 만들 수 있는 손상(풀린 JSON을 시험 쪽이 메모리에 만들지 않는 것) */
+    val storedBasisOnly: Boolean = false,
+    val make: (json: ByteArray, gzip: Boolean, om: ObjectMapper, salt: Int) -> Pair<ByteArray, ByteArray>,
+)
 
 /** JSON 바이트를 바꾸고 담는 형태로 싼다(gzip이면 온전한 gzip으로) */
 private fun jsonEdit(name: String, edit: (ByteArray, ObjectMapper, Int) -> ByteArray) =
@@ -229,7 +241,53 @@ private val GZIP_CORRUPTIONS = listOf(
         val g = gzipOf(j, salt); val i = g.size - 4; g.copyOf().also { it[i] = (it[i].toInt() xor 0x01).toByte() } to j
     },
     ContentCorruption("한 번 풀면 JSON이 아님(gzip 두 겹)") { j, _, _, salt -> gzipOf(gzipOf(j), salt) to j },
+    // §3(2026-11-23) — 풀어 낸 크기 상한(1만 석 맵의 수십 배) · 길이 · 무결성은 담은 gzip 바이트에 맞춘다
+    ContentCorruption("풀어 낸 크기가 아주 큼(${HUGE_INFLATED shr 20}MiB로 풀리는 작은 gzip)", storedBasisOnly = true) { _, _, _, salt ->
+        HUGE_GZIP.copyOf().also { if (salt != 0) it[9] = salt.toByte() } to "[]".toByteArray()
+    },
+    // §3(2026-11-23) — gzip 머리는 FLG 0만 — 풀면 담긴 JSON 그대로인 온전한 gzip이라도 덧붙인 칸이 있으면 손상
+    ContentCorruption("gzip 머리 FLG에 FNAME(풀면 objects와 같은 JSON)") { j, _, _, salt -> gzipWithHeaderField(j, salt, FLG_FNAME, "seatmap.json\u0000".toByteArray()) to j },
+    ContentCorruption("gzip 머리 FLG에 FCOMMENT(풀면 objects와 같은 JSON)") { j, _, _, salt -> gzipWithHeaderField(j, salt, FLG_FCOMMENT, "seat map\u0000".toByteArray()) to j },
 )
+
+private const val FLG_FNAME = 0x08
+private const val FLG_FCOMMENT = 0x10
+
+/** FLG 칸에 [flg]를 켜고 그 칸(0으로 끝나는 글자열 [field])을 머리 10바이트 뒤에 넣은 온전한 gzip — 풀면 [j] 그대로인지 시험 쪽에서 먼저 본다 */
+private fun gzipWithHeaderField(j: ByteArray, salt: Int, flg: Int, field: ByteArray): ByteArray {
+    val g = gzipOf(j, salt)
+    assertEquals(0, g[3].toInt(), "자기 점검 — 이 시험이 만든 gzip 머리의 FLG는 0이다")
+    val out = g.copyOfRange(0, 10).also { it[3] = flg.toByte() } + field + g.copyOfRange(10, g.size)
+    assertTrue(gunzip(out).contentEquals(j), "자기 점검 — FLG ${"%02x".format(flg)} gzip을 풀면 담긴 JSON 그대로다(온전한 gzip)")
+    return out
+}
+
+/** 풀어 낸 크기 — 1만 석 맵(좌석당 수십 바이트 · 1MB 안팎)의 수백 배 */
+private const val HUGE_INFLATED: Long = 1L shl 30
+
+/**
+ * '[' + 공백 [HUGE_INFLATED] − 2바이트 + ']'(공백을 낀 빈 배열)를 스트림으로 압축한 gzip(FLG 0) — 시험 쪽은 풀린 본문을 메모리에 만들지 않는다.
+ * 한 번만 만들고, 만든 뒤 스트림으로 풀어 크기를 세어 자기 점검한다.
+ */
+private val HUGE_GZIP: ByteArray by lazy {
+    val out = ByteArrayOutputStream()
+    val chunk = ByteArray(1 shl 20) { ' '.code.toByte() }
+    GZIPOutputStream(out, 1 shl 16).use { z ->
+        z.write('['.code)
+        var left = HUGE_INFLATED - 2
+        while (left > 0) { val n = minOf(left, chunk.size.toLong()).toInt(); z.write(chunk, 0, n); left -= n }
+        z.write(']'.code)
+    }
+    val g = out.toByteArray()
+    assertEquals(0, g[3].toInt(), "자기 점검 — 큰 gzip의 머리 FLG는 0이다(크기 말고 다른 이유로 손상이 되지 않게)")
+    var total = 0L
+    GZIPInputStream(ByteArrayInputStream(g)).use { zin ->
+        val buf = ByteArray(1 shl 16)
+        while (true) { val n = zin.read(buf); if (n < 0) break; total += n }
+    }
+    assertEquals(HUGE_INFLATED, total, "자기 점검 — 큰 gzip은 끝까지 풀리고 풀린 크기가 정한 그대로다(${g.size}B로 압축)")
+    g
+}
 
 /** redis × bytes — 본문 내용 손상. 시험마다 Redis를 비운다(1단계 시험과 같게). */
 abstract class Adr019BytesRedisContentBase : Adr019BytesBase() {
@@ -241,17 +299,17 @@ abstract class Adr019BytesRedisContentBase : Adr019BytesBase() {
         redis.connectionFactory!!.connection.use { it.serverCommands().flushDb() }
     }
 
-    private fun readRaw(): ByteArray = redis.connectionFactory!!.connection.use { c ->
-        val type = c.keyCommands().type(bytesRedisKey(s))
-        assertEquals(DataType.STRING, type, "시험 가정 — seatmap-bytes:$s 값이 문자열(바이트열) 키다 — 아니면 이 손상 방식을 쓸 수 없다(건너뛰지 않고 실패)")
-        assertNotNull(c.stringCommands().get(bytesRedisKey(s)), "적재 뒤 seatmap-bytes:$s 값이 있다")
+    private fun readRaw(id: Long = s): ByteArray = redis.connectionFactory!!.connection.use { c ->
+        val type = c.keyCommands().type(bytesRedisKey(id))
+        assertEquals(DataType.STRING, type, "시험 가정 — seatmap-bytes:$id 값이 문자열(바이트열) 키다 — 아니면 이 손상 방식을 쓸 수 없다(건너뛰지 않고 실패)")
+        assertNotNull(c.stringCommands().get(bytesRedisKey(id)), "적재 뒤 seatmap-bytes:$id 값이 있다")
     }
 
     /** 값만 바꾼다 — Redis 자체 만료가 있었으면 30초 이상으로(실제 시간으로 키가 사라져 '없는 값'을 읽지 않게 · 수명 판정은 앱 Clock) */
-    private fun writeRaw(v: ByteArray) = redis.connectionFactory!!.connection.use { c ->
-        val pttl = c.keyCommands().pTtl(bytesRedisKey(s)) ?: -1L
-        c.stringCommands().set(bytesRedisKey(s), v)
-        if (pttl > 0) c.keyCommands().pExpire(bytesRedisKey(s), maxOf(pttl, 30_000L))
+    private fun writeRaw(v: ByteArray, id: Long = s) = redis.connectionFactory!!.connection.use { c ->
+        val pttl = c.keyCommands().pTtl(bytesRedisKey(id)) ?: -1L
+        c.stringCommands().set(bytesRedisKey(id), v)
+        if (pttl > 0) c.keyCommands().pExpire(bytesRedisKey(id), maxOf(pttl, 30_000L))
     }
 
     private val storedGzip: Boolean get() = storedEncoding == "gzip"
@@ -270,6 +328,9 @@ abstract class Adr019BytesRedisContentBase : Adr019BytesBase() {
             val why = "${c.name} · $form 요청"
             val o1 = primeBoth(why = "$why · 적재")
             val codec = BytesValueCodec.discover(readRaw(), storedGzip, o1)
+            if (c.storedBasisOnly) {
+                assertFalse(codec.usesJsonBasis, "시험 가정 실패 — 길이 · 무결성 칸이 풀린 JSON 기준이라 '${c.name}' 값을 시험 쪽에서 만들 수 없다(${codec.description})")
+            }
 
             jdbcTemplate.update("UPDATE product_seat SET status = 'RESERVED' WHERE id = ?", ids[2 + round * 4]) // AVAILABLE 좌석
             val o2 = objectsBody(why = "$why · 쓰기 뒤")
@@ -333,6 +394,73 @@ abstract class Adr019BytesRedisContentBase : Adr019BytesBase() {
     fun `§3 내용 손상 — 정상 JSON 뒤 쓰레기 → 캐시로 쓰지 않음 · failures get +1 · DB로 200(gzip · plain)`() =
         contentCorruptionGoesToDb(COMMON_CORRUPTIONS[9])
 
+    // ── §3 값은 자기 회차를 담는다(2026-11-23) — 다른 회차의 정상 값을 그대로 옮겨 넣으면 손상 ─────────────────────────
+    // 값을 바이트 그대로 옮기므로 값 형식을 알 필요가 없다.
+
+    /** 두 번째 회차 — 좌석 40개(구역 B · 넷 중 하나는 HELD)로 이 회차(s)와 다른 맵 */
+    private fun otherScheduleWithSeats(): Pair<Long, List<Long>> {
+        val other = productScheduleRepository.save(ProductSchedule(productId = schedule.productId, startsAt = schedule.startsAt))
+        val ids = (1..40).map { i ->
+            productSeatRepository.save(
+                ProductSeat(
+                    scheduleId = other.id!!, section = "B", rowNo = 2, seatNo = i,
+                    status = if (i % 4 == 1) SeatStatus.HELD else SeatStatus.AVAILABLE,
+                ),
+            ).id!!
+        }
+        return other.id!! to ids
+    }
+
+    @Test
+    fun `§3 자기 회차 — 회차 A의 정상 값을 회차 B 키에 그대로 넣으면 B GET은 손상 → failures get +1 · DB로 200(B의 objects · gzip · plain) · A 값은 A에서 그대로 적중`() {
+        bigMap()
+        val (b, bIds) = otherScheduleWithSeats()
+        listOf(true, false).forEachIndexed { round, gzipReq ->
+            val form = if (gzipReq) "gzip" else "plain"
+            val oA = primeBoth(s, why = "회차 A · $form 적재")
+            val oB1 = primeBoth(b, why = "회차 B · $form 적재")
+            assertFalse(oA.contentEquals(oB1), "자기 점검 — 두 회차의 맵이 다르다")
+
+            jdbcTemplate.update("UPDATE product_seat SET status = 'RESERVED' WHERE id = ?", bIds[2 + round * 4]) // B의 AVAILABLE 좌석 — 앱 밖 쓰기
+            val oB2 = objectsBody(b, why = "회차 B · $form 쓰기 뒤")
+            assertFalse(oB1.contentEquals(oB2), "자기 점검 — B의 캐시와 DB가 갈렸다")
+
+            val vA = readRaw(s)
+            assertFalse(vA.contentEquals(readRaw(b)), "자기 점검 — 두 회차의 값이 다르다")
+            writeRaw(vA, b)
+            assertTrue(readRaw(b).contentEquals(vA), "자기 점검 — B 키에 A 값을 그대로 넣었다")
+
+            val get0 = redisFailures("get")
+            val db0 = requests("db")
+            val c0 = requests("cache")
+            assertGet(gzipReq, "A 값을 넣은 B 키 · $form 요청 → B의 objects로 200(§3 자기 회차)", b, expected = oB2)
+            assertEquals(get0 + 1, redisFailures("get"), "$form — 값에 실린 회차가 키의 회차와 다르면 손상 → $M19_REDIS_FAILURES{op=get} +1(§3 · 2026-11-23)")
+            assertEquals(db0 + 1, requests("db"), "$form — B는 DB에서 답했다(source=db)")
+            assertEquals(c0, requests("cache"), "$form — 다른 회차의 값을 캐시 적중으로 세지 않는다")
+            assertGet(!gzipReq, "그 뒤 B 다른 형태 요청도 지금 B의 objects", b, expected = oB2)
+
+            val c1 = requests("cache")
+            val get1 = redisFailures("get")
+            assertGet(gzipReq, "같은 값은 A 키에서는 정상 — A 적중", s, expected = oA)
+            assertEquals(c1 + 1, requests("cache"), "$form — 옮긴 값 자체는 정상이다(A에서는 source=cache)")
+            assertEquals(get1, redisFailures("get"), "$form — A의 정상 값은 손상으로 세지 않는다")
+        }
+    }
+
+    @Test
+    fun `§3 자기 회차 — 없는 회차의 키에 다른 회차의 정상 값을 넣어도 404 SEAT_NOT_FOUND(1단계 그대로 · gzip · plain)`() {
+        bigMap()
+        val oA = primeBoth(s, why = "회차 A 적재")
+        val vA = readRaw(s)
+        writeRaw(vA, noSuchSchedule)
+        assertTrue(readRaw(noSuchSchedule).contentEquals(vA), "자기 점검 — 없는 회차 키에 A 값을 넣었다")
+        assertEquals(404, objectsRaw(noSuchSchedule).status, "자기 점검 — objects 기준 앱도 이 회차는 404")
+        listOf(true, false).forEach { gzipReq ->
+            assertNotFound(getMap(noSuchSchedule, gzipReq), "A 값을 넣은 없는 회차 키 · ${if (gzipReq) "gzip" else "plain"} 요청(§2 · §3)")
+        }
+        assertGet(true, "A는 그대로", s, expected = oA)
+    }
+
     /**
      * 내용 검사는 정상 값을 막지 않는다 — 알아낸 형식으로 '지금 DB의 objects 응답'을 본문으로 하는 새 정상 값을 넣으면(이 인스턴스가 처음 보는 값)
      * 첫 GET부터 적중이고(source=cache · failures 그대로) 그 뒤 적중도 계속 적중이다. 원래 정상 값도 같다(적재 뒤 반복 적중).
@@ -395,6 +523,15 @@ abstract class Adr019BytesRedisGzipContentBase : Adr019BytesRedisContentBase() {
 
     @Test
     fun `§3 내용 손상(gzip) — 한 번 풀면 JSON이 아님(gzip 두 겹) → 캐시로 쓰지 않음 · failures get +1 · DB로 200(gzip · plain)`() = run(3)
+
+    @Test
+    fun `§3 풀어 낸 크기 상한(gzip) — 1GiB로 풀리는 작은 gzip(길이 · 무결성 맞음) → 끝까지 풀지 않고 손상 · failures get +1 · DB로 200(gzip · plain)`() = run(4)
+
+    @Test
+    fun `§3 gzip 머리 FLG 0만(gzip) — FNAME 칸이 있는 온전한 gzip(풀면 같은 JSON) → 손상 · failures get +1 · DB로 200(gzip · plain)`() = run(5)
+
+    @Test
+    fun `§3 gzip 머리 FLG 0만(gzip) — FCOMMENT 칸이 있는 온전한 gzip(풀면 같은 JSON) → 손상 · failures get +1 · DB로 200(gzip · plain)`() = run(6)
 }
 
 /** redis × bytes(기본 gzip) × 응답 압축 켬 — Adr019BytesRedisCompressionOnTest와 같은 설정(컨텍스트 공유). */

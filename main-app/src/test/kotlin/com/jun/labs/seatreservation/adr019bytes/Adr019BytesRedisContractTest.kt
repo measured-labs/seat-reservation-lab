@@ -75,7 +75,7 @@ abstract class Adr019BytesRedisBase : Adr019BytesTtlCacheBase() {
 
     private fun readRaw(): ByteArray = redis.connectionFactory!!.connection.use { c ->
         val type = c.keyCommands().type(bytesRedisKey(s))
-        assumeTrue(type == DataType.STRING, "시험 가정 — seatmap-bytes 값이 문자열(바이트열) 키다(type=$type) — 아니면 이 손상 방식은 맞지 않는다")
+        assertEquals(DataType.STRING, type, "시험 가정 — seatmap-bytes:$s 값이 문자열(바이트열) 키다 — 아니면 이 손상 방식을 쓸 수 없다(건너뛰지 않고 실패)")
         assertNotNull(c.stringCommands().get(bytesRedisKey(s)), "적재 뒤 seatmap-bytes:$s 값이 있다")
     }
 
@@ -143,9 +143,8 @@ abstract class Adr019BytesRedisBase : Adr019BytesTtlCacheBase() {
     fun `§3 손상 — gzip을 담을 때 gzip 머리 두 바이트 뒤 잘린 값 → 캐시로 쓰지 않음 · failures get +1 · DB로 200(gzip · plain)`() {
         assumeTrue(storedEncoding == "gzip", "gzip을 담는 컨텍스트만")
         corruptedValueGoesToDb("gzip 머리 뒤 잘림") { v ->
-            val head = findGzipHead(v)
-            assumeTrue(head != null, "시험 가정 — 값 안에서 gzip 머리(원시 · base64 · hex)를 찾는다(값 형식은 구현 세부)")
-            v.copyOf(head!!.second)
+            val head = assertNotNull(findGzipHead(v), "시험 가정 — 값 안에서 gzip 머리(원시 · base64 · hex)를 찾는다(값 형식은 구현 세부 — 못 찾으면 건너뛰지 않고 실패)")
+            v.copyOf(head.second)
         }
     }
 
@@ -153,9 +152,8 @@ abstract class Adr019BytesRedisBase : Adr019BytesTtlCacheBase() {
     fun `§3 손상 — gzip을 담을 때 gzip 본문 가운데 바이트를 바꾼 값(무결성) → 캐시로 쓰지 않음 · failures get +1 · DB로 200(gzip · plain)`() {
         assumeTrue(storedEncoding == "gzip", "gzip을 담는 컨텍스트만")
         corruptedValueGoesToDb("gzip 본문 바이트 바꿈") { v ->
-            val head = findGzipHead(v)
-            assumeTrue(head != null, "시험 가정 — 값 안에서 gzip 머리를 찾는다(값 형식은 구현 세부)")
-            flipAt(v, head!!.second + (v.size - head.second) / 2)
+            val head = assertNotNull(findGzipHead(v), "시험 가정 — 값 안에서 gzip 머리를 찾는다(값 형식은 구현 세부 — 못 찾으면 건너뛰지 않고 실패)")
+            flipAt(v, head.second + (v.size - head.second) / 2)
         }
     }
 
@@ -164,7 +162,7 @@ abstract class Adr019BytesRedisBase : Adr019BytesTtlCacheBase() {
         assumeTrue(storedEncoding == "identity", "identity를 담는 컨텍스트만")
         corruptedValueGoesToDb("identity JSON 끝 잘림") { v ->
             val end = String(v, Charsets.ISO_8859_1).lastIndexOf(']')
-            assumeTrue(end > 0, "시험 가정 — 값 안에 JSON 배열 끝(])이 보인다(원문 JSON)")
+            assertTrue(end > 0, "시험 가정 — 값 안에 JSON 배열 끝(])이 보인다(원문 JSON — 못 찾으면 건너뛰지 않고 실패)")
             v.copyOf(end) // 배열 닫는 괄호부터 잘라 냄
         }
     }
