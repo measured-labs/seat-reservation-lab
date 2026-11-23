@@ -82,8 +82,10 @@ RES_WARM_S = 10                        # 고정(2026-11-24) — resource 회차 
 IDENTITY_NET_RATE = 170                # 1Gbps(125MB/s) ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인 · .164 스모크 본문 701,7xx바이트) —
                                        # T가 넘으면(T × 응답 크기 > 1Gbps) identity 셀은 '네트워크에 막힘': 최대 계단만 재고 계단을 오르지 않는다 · D 추정 · 후보 제외(Q/A 31)
 IDENTITY_BODY_MB = 0.7                 # 사유 문구용(비압축 본문 크기 — 판정은 IDENTITY_NET_RATE 하나로)
-IDENTITY_MEASURE_RATE = 150            # 고정(2026-11-24 · 하네스 리뷰 루프 1 — Q/A 32 사용자 결정). 네트워크에 막힌(identity) 셀을 최대 계단에서 재는 조회 도착률(/s) —
-                                       # 1Gbps 아래(150 × 0.7MB ≈ 105MB/s < 125MB/s · 상주 서비스 회선을 꽉 채우지 않게). 표에는 'T에서는 네트워크에 막힘(계산)'과 나눠 적는다
+IDENTITY_MEASURE_RATE = 150            # 고정(2026-11-24 · 하네스 리뷰 루프 1 — Q/A 32 사용자 결정 · 값은 바꾸지 않음). 네트워크에 막힌(identity) 셀을 최대 계단에서 재는 조회 도착률(/s) —
+                                       # 회선 사용(하네스 리뷰 루프 2 L9 — budget identity_wire): (조회 150 + 고르는 사용자 W 10) × 약 0.7MB + curl 표본(0.7MB ÷ DECODE_GAP_S)
+                                       # ≈ 112MB/s ≈ 1Gbps(125MB/s)의 약 90%(1Gbps 아래 · 상주 서비스와 나눠 쓰는 여유는 약 10%). 표에는 'T에서는 네트워크에 막힘(계산)'과 나눠 적는다
+LINK_MB_S = 125.0                      # 고정(2026-11-24 · 하네스 리뷰 루프 2) — .164 회선 1Gbps = 125MB/s(budget 회선 사용률의 분모 · 넘으면 문제)
 
 # ---- T 찾기(dry-run 도구 — Q/A 25 · 앞의 벽 찾기 도구) ---------------------------------------------------------------------------------
 TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — T 500 근거) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
@@ -108,12 +110,16 @@ STALE_SAMPLE_EVERY = 20                # 고정(2026-11-24) — 화면 나이 �
 SAMPLE_MISSING_MAX = 0.05              # 고정(2026-11-24) — 표본 누락 비율 상한(계획 표본 대비) — 넘으면 하네스 무효
 DECODE_SAMPLES = 5                     # 고정(2026-11-24) — resource 회차마다 저장하는 실제 응답 바이트 수(curl 원본)
 DECODE_REPEAT = 50                     # 고정(2026-11-24) — decode19.py 반복 측정 횟수(표본마다)
+DECODE_GAP_S = 2                       # 고정(2026-11-24 · 하네스 리뷰 루프 2 — run19.sh에 있던 값을 이곳으로) — curl 표본 사이 쉼(초)
 SSE_STEPS = [500, 1000, 2000]          # Q/A 7 — 연결 계단
 SSE_OPEN_RATE = 50                     # 고정(2026-11-24) — 초당 여는 연결 수
 SSE_OPEN_TIMEOUT_S = 120               # 고정(2026-11-24) — 모든 연결의 첫 맵을 기다리는 상한(넘으면 sse-open-timeout)
 SSE_WRITE_RATE = 2                     # 고정(2026-11-24) — SSE 회차의 저속 쓰기 도착률(/s · 고르는 사용자와 같은 흐름)
 SSE_WRITE_S = 60                       # 고정(2026-11-24) — 저속 쓰기 길이(초)
 SSE_SETTLE_S = 5                       # 고정(2026-11-24) — 쓰기 끝 뒤 마지막 change를 기다리는 시간
+SSE_MEM_WIN_S = 10                     # 고정(2026-11-24 · 하네스 리뷰 루프 2 L10) — 연결당 메모리의 앞 · 뒤 창(초): 열기 전 창 · 모든 연결이 첫 맵을 받은 뒤 창.
+                                       #   docker stats 실제 간격(스모크 실측 최대 4.3초 — STATS_S 주석)의 2배 이상 · 창 안 앱 메모리 표본 0이면 stats-sparse.
+                                       #   run19.sh는 표본기 시작 뒤 이 창만큼 지나서 연결을 열고, 첫 맵 뒤 이 창만큼 기다린 뒤 스냅숏 · 쓰기를 시작한다(창이 쓰기와 겹치지 않게)
 WARMUP = {"rate": 50, "s": 20, "w": 5}  # 고정(2026-11-24) — 예열(시드 전 · 조회 50/s · 쓰기 5/s · 20초)
 PC_MEM_RUN_MIN_KB = 4 * 1024 * 1024    # ADR-014 plan14 그대로
 CONSISTENCY_GRACE_S = 20               # /internal/consistency?graceSeconds — 배치 주기 × 2
@@ -128,6 +134,10 @@ K6_REQ_TIMEOUT_S = 60                  # 고정(2026-11-24 · 하네스 리뷰 �
 TIMEOUT_EVIDENCE_FRAC = 0.9            # 고정(2026-11-24 · 하네스 리뷰 루프 1 — 메인 판정) — 상태 0 요청 중 걸린 시간 ≥ 이 비율 × 요청 시간 상한 = 시간 초과(서버가 답하지 않음)
                                        #   = 서버 쪽 근거(그 계단의 실패는 결과) · 바로 끝난 상태 0(연결 거부 · 리셋)만 환경 무효 후보(k6-conn-error)
 K6_CPU_SAT_FRAC = 0.9                  # K12 — 부하 창 k6 프로세스 CPU(ps pcpu — 수명 평균이라 순간값보다 작다) 최대 ≥ 이 비율 × PC 코어 수 × 100% = 환경 무효(k6-cpu-saturated)
+# 홀드 TTL 예산(고정(2026-11-24 · 하네스 리뷰 루프 2 L1) — 첫 선점 ~ k6 끝 · ~ DB 덤프를 나눠 본다)
+QUIET_MAX_S = 180                      # run19.sh quiet19 상한(초 — 값은 그대로 · 이곳이 출처): 부하 뒤 밀린 요청이 다 처리될 때까지 기다리는 최대
+COLLECT_S = 30                         # 부하 뒤 덤프까지의 수집 몫(초 — quiet 제외: 시계 차 · 스냅숏 · 정합성 · 덤프). 스모크 실측 k6 끝 → 덤프 완료 최대 11.7초
+                                       #   (smoke19-164a sse500 · quiet 2초 포함 · resource는 3.7~4.0초)의 약 2.5배
 
 # ---- 하네스 상수 -----------------------------------------------------------------------------------------------------------------
 USER_BASE = {"warmup": 9_000_000, "tfind": 1_000_000, "resource": 3_000_000, "sse": 5_000_000}
@@ -410,7 +420,7 @@ def render(stage, cell, rep, cpus=None, over=None):
     if stage == "sse":
         n = int(over.get("sseConns", int(cell[3:])))
         rate = float(over.get("sseOpenRate", SSE_OPEN_RATE))
-        sse = {"conns": n, "open_rate": rate, "open_timeout_s": SSE_OPEN_TIMEOUT_S, "write_s": step_s, "settle_s": SSE_SETTLE_S}
+        sse = {"conns": n, "open_rate": rate, "open_timeout_s": SSE_OPEN_TIMEOUT_S, "write_s": step_s, "settle_s": SSE_SETTLE_S, "mem_win_s": SSE_MEM_WIN_S}
         est = n / rate + step_s + SSE_SETTLE_S + 20
     else:
         est = load_s + GRACE_S
@@ -422,14 +432,15 @@ def render(stage, cell, rep, cpus=None, over=None):
         "app_env": app_env(cell), "res": res, "res_local": res_local, "expected_config": expected_config(cell, cpus),
         "seed": {"schedules": 1, "seats": SEATS},
         "steps": steps, "step_s": step_s, "warm_s": warm_s, "w_rate": w, "load_s": load_s, "planned": planned,
-        "sample_every": sample_every, "decode": {"samples": int(over.get("decodeSamples", DECODE_SAMPLES)) if stage == "resource" else 0, "repeat": DECODE_REPEAT},
+        "sample_every": sample_every, "decode": {"samples": int(over.get("decodeSamples", DECODE_SAMPLES)) if stage == "resource" else 0, "repeat": DECODE_REPEAT,
+                                                 "gap_s": DECODE_GAP_S},
         "judge": {"map_p99_limit_ms": MAP_P99_LIMIT_MS, "hold_p99_limit_ms": HOLD_P99_LIMIT_MS, "err_rate_max": ERR_RATE_MAX,
                   "sample_missing_max": SAMPLE_MISSING_MAX, "pc_mem_run_min_kb": PC_MEM_RUN_MIN_KB,
                   "identity_net_rate": IDENTITY_NET_RATE, "identity_measure_rate": IDENTITY_MEASURE_RATE, "t_rate": T_RATE, "d_rate": D_RATE,
                   "stats_max_gap_s": STATS_MAX_GAP_S, "pc_sample_max_gap_s": PC_SAMPLE_MAX_GAP_S, "server_sat_frac": SERVER_SAT_FRAC,
                   "send_lag_p99_max_ms": SEND_LAG_P99_MAX_MS, "k6_cpu_sat_frac": K6_CPU_SAT_FRAC,
-                  "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000},
-        "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S,
+                  "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000, "sse_mem_win_s": SSE_MEM_WIN_S},
+        "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S, "quiet_max_s": QUIET_MAX_S,
         "k6": {"script": "k6/ADR-019/scenarios/map19.js", "env": k6env, "est_s": round(est)},
         "order": {"seq": next((q for q, rr, cc in order(stage) if (rr, cc) == (rep, cell)), None) if stage in CAMPAIGN_STAGES else None},
         "est_s": round(est + OTHER_S + warm["s"]),
@@ -479,6 +490,21 @@ def budget():
         problems.append(f"T 찾기 부하 {tf_load}초 ≥ 홀드 TTL − 30초 — 측정 중 만료 배치가 좌석을 푼다(가정 2)")
     if not SSE_WRITE_S + SSE_SETTLE_S + max(SSE_STEPS) / SSE_OPEN_RATE < HOLD_TTL_S - 30:
         problems.append("SSE 회차 길이 ≥ 홀드 TTL − 30초(가정 2)")
+    # 홀드 TTL(하네스 리뷰 루프 2 L1): 첫 선점 ~ k6 끝(위 검사 — 넘으면 하네스 무효) · ~ DB 덤프(+ quiet 상한 + 수집 — 과부하 회차는 넘어도 결과 ·
+    # 통과 회차는 무효). 통과 회차가 덤프 전에 쓸 수 있는 quiet 시간(pass_quiet_allow_s)이 0 이하면 통과 회차도 늘 무효가 된다 = 문제
+    out["hold_ttl"] = {}
+    for name, load, extra in (("resource", RES_S + GRACE_S, 0), ("tfind", tf_load + GRACE_S, 0), ("sse", SSE_WRITE_S + GRACE_S, SSE_SETTLE_S)):
+        collect = COLLECT_S + extra   # sse는 k6 끝 뒤 SSE_SETTLE_S를 더 기다린다
+        allow = HOLD_TTL_S - load - collect
+        out["hold_ttl"][name] = {"load_end_s": load, "dump_worst_s": load + QUIET_MAX_S + collect, "pass_quiet_allow_s": allow, "ttl_s": HOLD_TTL_S}
+        if allow <= 0:
+            problems.append(f"{name}: 부하 끝 {load}초 + 수집 {collect}초 ≥ 홀드 TTL {HOLD_TTL_S}초 — 통과 회차도 덤프 전에 홀드가 풀린다(가정 2)")
+    # 회선 사용(하네스 리뷰 루프 2 L9): 네트워크에 막힌(identity) 셀 회차 = (조회 IDENTITY_MEASURE_RATE + 고르는 사용자 W) × 비압축 맵 + curl 표본(DECODE_GAP_S마다 하나)
+    if nb:
+        mb = (IDENTITY_MEASURE_RATE + W_RATE) * IDENTITY_BODY_MB + IDENTITY_BODY_MB / DECODE_GAP_S
+        out["resource"]["identity_wire"] = {"mb_s": mb, "util_pct": mb / LINK_MB_S * 100, "link_mb_s": LINK_MB_S}
+        if mb > LINK_MB_S:
+            problems.append(f"identity 회차 회선 사용 {mb:.1f}MB/s > 1Gbps({LINK_MB_S:g}MB/s) — (조회 {IDENTITY_MEASURE_RATE} + W {W_RATE:g}) × {IDENTITY_BODY_MB:g}MB + curl 표본")
     if not STEP_WARM_S < STEP_S or not RES_WARM_S < RES_S:
         problems.append("판정 제외 구간 ≥ 부하 길이")
     if sorted(TFIND_STEPS) != TFIND_STEPS:
@@ -486,7 +512,8 @@ def budget():
     if not RELEASE_DELAY_S[1] + THINK_S[1] < STEP_S:
         problems.append("고르는 사용자 한 반복이 계단보다 길다")
     camp = out["resource"]["est_hours_max"] + out["sse"]["est_hours"]
-    return {"fixed": FIXED, "stages": out, "est_hours_max": round(camp, 2),
+    hold_ttl = out.pop("hold_ttl")
+    return {"fixed": FIXED, "stages": out, "hold_ttl": hold_ttl, "est_hours_max": round(camp, 2),
             "est_hours_min": round(out["resource"]["est_hours_min"] + out["sse"]["est_hours"], 2), "budget_hours": BUDGET_HOURS, "problems": problems}
 
 
@@ -544,6 +571,13 @@ def main(argv):
             if r["net_bound_cells"]:
                 print(f"  네트워크에 막힘(최대 계단 {cpu_max()}만 · 조회 {IDENTITY_MEASURE_RATE}/s로 잼 · 계단 오르기 안 함): {len(r['net_bound_cells'])}방식 × {REPS}회 = 자리 {r['net_bound_slots']} — "
                       f"{' · '.join(r['net_bound_cells'])} · {net_bound_reason()}")
+            if r.get("identity_wire"):
+                w = r["identity_wire"]
+                print(f"  identity 회차 회선 사용률 {w['util_pct']:.1f}%({w['mb_s']:.1f}MB/s ÷ 1Gbps {w['link_mb_s']:g}MB/s — (조회 {IDENTITY_MEASURE_RATE} + W {W_RATE:g}) × "
+                      f"{IDENTITY_BODY_MB:g}MB + curl 표본 {IDENTITY_BODY_MB:g}MB ÷ {DECODE_GAP_S}초)")
+            for name, h in b["hold_ttl"].items():
+                print(f"  홀드 TTL {h['ttl_s']}초 — {name}: 첫 선점 ~ k6 끝 ≤ {h['load_end_s']}초 · ~ 덤프 최악 {h['dump_worst_s']}초(quiet 상한 {QUIET_MAX_S} + 수집) · "
+                      f"통과 회차의 부하 뒤 quiet 허용 {h['pass_quiet_allow_s']}초(넘으면 hold-ttl-dump-exceeded — 과부하 회차는 결과)")
             print(f"sse: 회차 {b['stages']['sse']['runs']} · 예상 {b['stages']['sse']['est_hours']}시간")
             print(f"tfind(dry-run 도구): 1벌 예상 {b['stages']['tfind']['est_hours']}시간")
             print(f"캠페인 합 {b['est_hours_min']}~{b['est_hours_max']}시간(재측정 · 스모크 · tfind 제외 · 상한 없음 — Q/A 17) · FIXED={b['fixed']}")

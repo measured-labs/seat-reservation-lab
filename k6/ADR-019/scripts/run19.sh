@@ -68,6 +68,7 @@ cleanup19() {
   [[ -n "${POLL_PIDS:-}" ]] && stop_pollers14 $POLL_PIDS
   [[ -n "${SSE_PID:-}" ]] && kill "$SSE_PID" 2>/dev/null
   [[ -n "${FETCH_PID:-}" ]] && kill "$FETCH_PID" 2>/dev/null
+  [[ -n "${K6_PID:-}" ]] && kill "$K6_PID" 2>/dev/null
   [[ -n "${K6_TREE:-}" && -d "${K6_TREE:-}" ]] && rm -rf "${K6_TREE:?}"
   [[ -n "${FROZEN19:-}" && "$FROZEN19" == "${TMPDIR:-/tmp}"/tmp.* ]] && rm -rf "${FROZEN19:?}"
 }
@@ -162,7 +163,7 @@ else RES_ENV19="${RES_ENV19:-$(P '.res | to_entries | map("\(.key)=\(.value)") |
 K6_ENV_Q=(); while IFS= read -r kv; do K6_ENV_Q+=("$kv"); done < <(P '.k6.env | to_entries[] | "\(.key)=\(.value)"')
 APP_CPUS19="$(P .cpus)" SLOT="$(P .slot)"
 OUT_ROOT="${RESULTS_ROOT:-$ADR19_DIR/results}/$CID"; DIR="$OUT_ROOT/$STAGE/$SLOT/rep$REP"
-SEATS=$(P .seed.seats)
+SEATS=$(P .seed.seats) QUIET_MAX_S=$(P .quiet_max_s)
 if (( DRY )); then
   echo "# dry-run — 단계 $STAGE · 셀 $CELL · 앱 CPU $APP_CPUS19 · 회차 $REP · 시도 $ATTEMPT · 하네스 $HARNESS · 배포 $DEPLOY_ID · 프로젝트 $PROJECT19 · FIXED $(P .fixed)"
   echo "결과 폴더: $DIR"
@@ -257,8 +258,12 @@ abort19() {
   down19 >> "$DIR/compose.log" 2>&1 < /dev/null || hreason compose-down-failed
   finish19 "invalid:$1"; exit 0
 }
-start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상주 컨테이너는 보지 않는다) · k6 PC 5초(lib14 client_line14)
-  local K6_COMM; K6_COMM="$(basename "$K6_BIN" | cut -c1-15)"
+k6pid_line19() {   # 인자: k6 PID 파일 — 실행기가 띄운 k6의 PID로 PC 표본 한 줄(lib14 client_line14 · 하네스 리뷰 루프 2 L5: 이름으로 고르지 않는다). 없거나 끝났으면 k6 값 null
+  local p; p=$(cat "$1" 2>/dev/null)
+  if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then client_line14 "$p"
+  else echo "{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}"; fi
+}
+start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상주 컨테이너는 보지 않는다) · k6 PC 5초(실행한 k6의 PID 파일 K6_PIDF — k6pid_line19)
   ( while :; do
       t=$(nowms)
       remote "docker stats --no-stream --format '{{json .}}' ${PROJECT19}-app-1 ${PROJECT19}-db-1 ${PROJECT19}-redis-1" 2>>"$DIR/.stats.err" < /dev/null \
@@ -266,13 +271,18 @@ start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상
       sleep "$(P .stats_s)"
     done ) > /dev/null 2>&1 < /dev/null & echo $!
   ( while :; do
-      p=$(pgrep -x "$K6_COMM" | head -1); [[ -n "$p" ]] && client_line14 "$p" >> "$DIR/timeline-client.jsonl"
-      [[ -z "$p" ]] && echo "{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}" >> "$DIR/timeline-client.jsonl"
+      k6pid_line19 "$K6_PIDF" >> "$DIR/timeline-client.jsonl"
       sleep 5
     done ) > /dev/null 2>&1 < /dev/null & echo $!
 }
 k6env_of() {   # 인자: 덮을 KEY=VALUE … → k6에 넘길 env 배열(K6_RUN)
   K6_RUN=("${K6_ENV_Q[@]}" "$@")
+}
+k6run19() {   # 측정 k6 실행 — PID를 K6_PIDF에 적어 PC 표본기가 그 프로세스를 잰다(L5) · K6_EXIT
+  env "${K6_RUN[@]}" CLOCK_OFFSET_MS="$OFF_MS" BASE_URL="$BASE_URL" OUT_DIR="$DIR" \
+    "$K6_BIN" run --quiet --log-format=json --console-output="$DIR/rows19.log" "$K6_SCRIPT" > "$DIR/k6-stdout.log" 2>&1 < /dev/null &
+  K6_PID=$!; echo "$K6_PID" > "$K6_PIDF"
+  wait "$K6_PID"; K6_EXIT=$?; K6_PID=""; rm -f "$K6_PIDF"
 }
 dump19() { dbj <<'SQL'
 SELECT json_build_object('seats', (SELECT count(*) FROM product_seat), 'available', (SELECT count(*) FROM product_seat WHERE status = 'AVAILABLE'),
@@ -303,9 +313,9 @@ def f(t):
 print(json.dumps({"gzip_req": f(sys.argv[1]), "plain_req": f(sys.argv[2])}))' "$g" "$p"
 }
 act19() { curl -fsS --max-time 60 "$BASE_URL/actuator/$1"; }   # 하네스 자신의 조회 — 작은 앱 CPU 계단에서도 판정 밖 시간 초과로 무효가 되지 않게(lib.sh actuator는 10초)
-quiet19() {   # 인자: 표지 — 앱이 밀린 요청을 다 처리할 때까지(health 응답 < 1초가 3번 연속 · 상한 180초). 작은 앱 CPU에서 예열 · 부하의 밀린 요청이 다음 절차로 넘어가지 않게
+quiet19() {   # 인자: 표지 — 앱이 밀린 요청을 다 처리할 때까지(health 응답 < 1초가 3번 연속 · 상한 QUIET_MAX_S — plan19). 작은 앱 CPU에서 예열 · 부하의 밀린 요청이 다음 절차로 넘어가지 않게
   local t0 n=0 t; t0=$(date +%s)
-  while (( $(date +%s) - t0 < 180 )); do
+  while (( $(date +%s) - t0 < QUIET_MAX_S )); do
     t=$(curl -s -o /dev/null --max-time 10 -w '%{time_total}' "$BASE_URL/actuator/health" 2>/dev/null)
     if awk -v t="${t:-99}" 'BEGIN { exit !(t < 1.0) }'; then n=$((n + 1)); (( n >= 3 )) && break; else n=0; fi
     sleep 1
@@ -359,14 +369,17 @@ app_config19 2>>"$DIR/errors.log" < /dev/null || { rm -f "$DIR/app-config.json";
 python3 -I "$S19/plan19.py" --config-check "$CELL" "$DIR/app-config.json" --cpus "$APP_CPUS19" $( (( LOCAL )) && echo --local) > "$DIR/config-check.json" 2>>"$DIR/errors.log" || hreason cond-config-mismatch
 
 # ---- 부하 -------------------------------------------------------------------------------------------------------------------------
-POLL_PIDS="$(start_stats19 | xargs)"
+K6_PIDF="$DIR/.k6.pid"; rm -f "$K6_PIDF"
+POLL_PIDS="$(start_stats19 | xargs)"; T_POLL0=$(nowms)
 sleep 3
 snap19 before
 k6env_of
 if [[ "$STAGE" == sse ]]; then
   STOPF="$DIR/.sse-stop"; rm -f "$STOPF"
+  SSE_N=$(P .sse.conns) SSE_R=$(P .sse.open_rate) SSE_TO=$(P .sse.open_timeout_s) SSE_W=$(P .sse.write_s) SSE_SETTLE=$(P .sse.settle_s) SSE_MEMW=$(P .sse.mem_win_s)
+  # 연결당 메모리의 열기 전 창(L10)이 표본기 시작 뒤에 들게 — 표본기 시작부터 창 길이만큼 지난 뒤 연결을 연다
+  w=$(( SSE_MEMW * 1000 - ($(nowms) - T_POLL0) )); (( w > 0 )) && sleep "$(awk -v w="$w" 'BEGIN { printf "%.1f", w / 1000 }')"
   T_SSE0=$(nowms)
-  SSE_N=$(P .sse.conns) SSE_R=$(P .sse.open_rate) SSE_TO=$(P .sse.open_timeout_s) SSE_W=$(P .sse.write_s) SSE_SETTLE=$(P .sse.settle_s)
   MAXS=$(awk -v n="$SSE_N" -v r="$SSE_R" -v t="$SSE_TO" -v w="$SSE_W" -v s="$SSE_SETTLE" 'BEGIN { printf "%d", n / r + t + w + s + 120 }')
   python3 -I "$S19/sse19.py" run --url "$BASE_URL" --schedule 1 --conns "$SSE_N" --rate "$SSE_R" --open-timeout "$SSE_TO" --out "$DIR" \
     --offset-ms "$OFF_MS" --stop-file "$STOPF" --max-s "$MAXS" > "$DIR/sse19.log" 2>&1 < /dev/null &
@@ -375,12 +388,11 @@ if [[ "$STAGE" == sse ]]; then
   while [[ ! -s "$DIR/sse-opened.json" ]] && kill -0 "$SSE_PID" 2>/dev/null && (( $(date +%s) < deadline )); do sleep 1; done
   [[ -s "$DIR/sse-opened.json" ]] || hreason sse-open-missing
   T_OPENED=$(nowms)
-  sleep 5
+  sleep "$SSE_MEMW"   # 모든 연결이 첫 맵을 받은 뒤 창(L10 — SSE_MEM_WIN_S)이 쓰기와 겹치지 않게
   snap19 opened
   T_W0=$(nowms); K6_T0=$T_W0
-  env "${K6_RUN[@]}" CLOCK_OFFSET_MS="$OFF_MS" BASE_URL="$BASE_URL" OUT_DIR="$DIR" \
-    "$K6_BIN" run --quiet --log-format=json --console-output="$DIR/rows19.log" "$K6_SCRIPT" > "$DIR/k6-stdout.log" 2>&1 < /dev/null
-  K6_EXIT=$?; T_W1=$(nowms); K6_T1=$T_W1
+  k6run19
+  T_W1=$(nowms); K6_T1=$T_W1
   sleep "$SSE_SETTLE"
   touch "$STOPF"; wait "$SSE_PID"; SSE_RC=$?; SSE_PID=""
   (( SSE_RC == 0 )) || hreason "sse19-exit-$SSE_RC"
@@ -398,14 +410,13 @@ else
               "$BASE_URL/api/schedules/1/seats" 2>>"$DIR/errors.log")
         ce=$(awk -F': *' 'tolower($1) == "content-encoding" { gsub(/\r/, "", $2); print $2 }' "$DIR/samples/s$i.hdr" 2>/dev/null)
         jq -c --argjson i "$i" --argjson t "$t" --arg ce "$ce" '{i: $i, t_ms: $t, ce: (if $ce == "" then null else $ce end)} + .' <<< "${w:-{\}}" >> "$DIR/samples/index.jsonl" 2>/dev/null
-        sleep 2
+        sleep "$(P .decode.gap_s)"
       done ) > /dev/null 2>&1 < /dev/null &
     FETCH_PID=$!
   fi
   K6_T0=$(nowms)
-  env "${K6_RUN[@]}" CLOCK_OFFSET_MS="$OFF_MS" BASE_URL="$BASE_URL" OUT_DIR="$DIR" \
-    "$K6_BIN" run --quiet --log-format=json --console-output="$DIR/rows19.log" "$K6_SCRIPT" > "$DIR/k6-stdout.log" 2>&1 < /dev/null
-  K6_EXIT=$?; K6_T1=$(nowms)
+  k6run19
+  K6_T1=$(nowms)
   [[ -n "${FETCH_PID:-}" ]] && { wait "$FETCH_PID"; FETCH_PID=""; }
 fi
 jq -n --argjson t0 "$K6_T0" --argjson t1 "$K6_T1" --argjson rc "$K6_EXIT" --argjson off "$OFF_MS" --argjson nc "$(nproc 2>/dev/null || echo null)" \

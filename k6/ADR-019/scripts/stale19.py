@@ -12,7 +12,8 @@
     · 아니면 늦음 = t1 − (마지막 바뀐 시각)(그 좌석이 보인 값과 다른 값으로 바뀐 뒤 줄곧 다른 값이었다).
   한 번도 바뀌지 않은 좌석을 팔림으로 보이면 '설명 안 됨'(unexplained — k6가 모르는 쓰기)으로 센다.
 - 지표: late_frac = 늦은 (표본, 좌석) ÷ touched (표본, 좌석) · late_ms p50 · p99(늦은 쌍만) · resp_late_ms p50 · p99(표본마다 가장 늦은 좌석 — 없으면 0).
-- 헛선점 = 선점 거절 중 SEAT_NOT_AVAILABLE ÷ 선점 시도(좌석을 고른 h 행 전부)."""
+- 헛선점 = SEAT_NOT_AVAILABLE ÷ 응답 받은 선점(201 · 409 — 하네스 리뷰 루프 2 L8: 상태 0 · 5xx는 '빈자리로 본 좌석이 이미 팔렸나'에 답하지 않아 분모에서 뺀다).
+  회차 전체 h 행(예열 구간 포함 · 모든 셀 같은 방식) — 판정 구간만이 아니다."""
 import bisect
 import gzip
 import json
@@ -106,12 +107,16 @@ def stale(samples, events):
 
 
 def false_hold(rows, step=None):
-    """헛선점 = SEAT_NOT_AVAILABLE ÷ 선점 시도(h 행 — step을 주면 그 계단만)."""
+    """헛선점 = SEAT_NOT_AVAILABLE ÷ 응답 받은 선점(201 · 409 — h 행 · step을 주면 그 계단만). attempts = h 행 전부(선점 시도 0 = no-holds) ·
+    failed = 상태 0 · 5xx(분모에서 뺌) · other = 그 밖 409 · 4xx."""
     hs = [r for r in rows if r.get("k") == "h" and (step is None or r.get("st") == step)]
     n = len(hs)
+    resp = sum(1 for r in hs if r.get("s") in (201, 409))
     ok = sum(1 for r in hs if r.get("s") == 201)
     na = sum(1 for r in hs if r.get("s") == 409 and r.get("c") == "SEAT_NOT_AVAILABLE")
-    return {"attempts": n, "ok": ok, "not_available": na, "other": n - ok - na, "ratio": (na / n) if n else None}
+    failed = sum(1 for r in hs if r.get("s") == 0 or (isinstance(r.get("s"), (int, float)) and r["s"] >= 500))
+    return {"attempts": n, "responded": resp, "failed": failed, "ok": ok, "not_available": na, "other": n - ok - na - failed,
+            "ratio": (na / resp) if resp else None}
 
 
 def run(rep_dir):

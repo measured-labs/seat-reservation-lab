@@ -8,7 +8,8 @@
 > - 구현과 이 문서가 다르면 구현의 결함이다(바꾸려면 이 문서를 먼저 고친다).
 > - 수치(앱 CPU 계단 · 목표 부하 T · W · 상한 · 비율 · 표본률 · 판정 값 · 시간)의 출처는 `scripts/plan19.py` 한 곳이다. **측정 전 고정(`FIXED = True` · 2026-11-24 · M1)** —
 >   하네스 리뷰 루프 1이 더한 값(`IDENTITY_MEASURE_RATE` · `STATS_MAX_GAP_S` · `PC_SAMPLE_MAX_GAP_S` · `SERVER_SAT_FRAC` · `SEND_LAG_P99_MAX_MS` · `K6_CPU_SAT_FRAC` · `K6_REQ_TIMEOUT_S` · `TIMEOUT_EVIDENCE_FRAC`)은 '고정(2026-11-24 · 하네스 리뷰 루프 1)'이고,
->   같은 리뷰로 `STALE_AHEAD_TOL_MS`(§5 — K9) · `SSE_MISS_MAX`(§7 — K15)는 없앴다. `FIXED = False`이면 run19.sh는 `--smoke` · `--dry-run` · `--simulate`만, campaign19.sh는 `--dry-run` · `--simulate`만 받는다. T 찾기(`tfind`)는 값을 정하는 도구라 언제나 `--smoke`로만 돈다.
+>   같은 리뷰로 `STALE_AHEAD_TOL_MS`(§5 — K9) · `SSE_MISS_MAX`(§7 — K15)는 없앴다. 하네스 리뷰 루프 2가 더한 값(`QUIET_MAX_S` · `COLLECT_S` · `SSE_MEM_WIN_S` · `DECODE_GAP_S` · `LINK_MB_S` —
+>   `QUIET_MAX_S` · `DECODE_GAP_S`는 run19.sh에 있던 값(180초 · 2초)을 그대로 옮김)은 '고정(2026-11-24 · 하네스 리뷰 루프 2)'이다(기존 고정 값은 바꾸지 않았다 — `IDENTITY_MEASURE_RATE` 150 그대로). `FIXED = False`이면 run19.sh는 `--smoke` · `--dry-run` · `--simulate`만, campaign19.sh는 `--dry-run` · `--simulate`만 받는다. T 찾기(`tfind`)는 값을 정하는 도구라 언제나 `--smoke`로만 돈다.
 > - 재사용(고치지 않는다 — source · import): ADR-009 `scripts/lib.sh`(원격 실행 · 배포 · 시계 차 · health · reset · consistency · actuator) · ADR-014 `scripts/lib14.sh`
 >   (이미지 ID · reset 재시도 · PC 표본 줄 · 표본기 멈춤) · `pclink14.sh` · `pccheck14.sh` · `scenarios/lib14.js`(결정적 난수) · compose `ADR-009/compose.yml` +
 >   `compose.tmpfs.yml` + `ADR-014/compose.expiry.yml`(이미지 고정 · nofile). ADR-018에서는 방식(동결 · 이미지 고정 · 재측정 루프 · 결과 폴더)만 따른다.
@@ -25,6 +26,8 @@
     지금 값으로 `none-identity` · `*-bytes-identity` 6방식. 계획 단계에서 정한다: 그 셀의 계단 = 최대 계단 하나(`plan19.ladder_of`) · 계단 오르기 안 함 · c(T) · D 추정 없음 · 판정 후보 제외.
     **잰 부하 = `IDENTITY_MEASURE_RATE`(150/s — 1Gbps 아래 · 명세 Q/A 32)**: T 500/s로 재면 .164 회선을 꽉 채워 상주 서비스가 느려질 수 있어 회선 아래 부하로 지표(화면 나이 · 헛선점 · CPU 등)만 얻고,
     'T에서는 네트워크에 막힘'은 계산(500/s × 약 0.7MB ≈ 350MB/s > 125MB/s)으로 적는다. 표에는 잰 부하가 T와 다르다고 나눠 적는다(§9 `rate_note`).
+    그 회차의 회선 사용(하네스 리뷰 루프 2 L9 — `plan19.py --budget`의 `identity_wire`) = (조회 150 + 고르는 사용자 W 10) × 약 0.7MB + curl 표본(0.7MB ÷ `DECODE_GAP_S` 2초)
+    ≈ 112MB/s ≈ 1Gbps의 약 90%(넘으면 budget 문제 · exit 1).
   - `sse`(연결 계단 하나 + 저속 쓰기 — 앱 CPU = 최대 계단).
   - `tfind`(T 찾기 — dry-run 도구 · 캠페인 단계 아님 · `--smoke`만): none-gzip × 최대 계단 앱 CPU에서 조회 도착률 계단 `TFIND_STEPS`를 올려 기준을 겨우 지키는 도착률 = T 후보(`summarize19.py --tfind`).
   - 단계는 캠페인을 따로 돌린다(사용자 확인 — 단계마다).
@@ -51,7 +54,7 @@
 | `seed.json` · `seed-check.json` · `recovery.log` | run19 | reset 응답 · 시드 대조(회차 1 · 좌석 1만 · 모두 AVAILABLE · 홀드 0 · 예약 0) |
 | `warmup/` | run19 · map19 | 예열 k6 요약 · 로그(판정에 쓰지 않음) |
 | `app-config.json` | run19 | configprops(`seat.seat-map` · `seat.hold` · `server*` · hikari — 비밀 제외) · 컨테이너 자원(`containers[].cpu` = docker inspect NanoCpus) · nofile · JAVA_TOOL_OPTIONS · **`encoding_probe`**(§2.1) · **`system_cpu_count`**(지표 `system.cpu.count` — JVM이 보는 CPU 수) |
-| `quiet.log` | run19 | 앱이 밀린 요청을 다 처리할 때까지 기다린 기록(예열 뒤 · 시드 뒤 · 부하 뒤 — health 응답 < 1초 3번 연속 · 상한 180초). 작은 앱 CPU에서 예열 · 부하의 밀린 요청이 설정 수집 · 스냅숏을 시간 초과시키지 않게(하네스 조회는 60초 상한). **상한에 닿으면** `quiet-timeout`(부하 뒤는 `quiet-timeout-load` — §4 과부하 허용) |
+| `quiet.log` | run19 | 앱이 밀린 요청을 다 처리할 때까지 기다린 기록(예열 뒤 · 시드 뒤 · 부하 뒤 — health 응답 < 1초 3번 연속 · 상한 `QUIET_MAX_S` 180초 — plan.json `quiet_max_s`). 작은 앱 CPU에서 예열 · 부하의 밀린 요청이 설정 수집 · 스냅숏을 시간 초과시키지 않게(하네스 조회는 60초 상한). **상한에 닿으면** `quiet-timeout`(부하 뒤는 `quiet-timeout-load` — §4 과부하 허용) |
 | `config-check.json` | plan19 | 실효 설정 대조 `{reasons, detail, notes}`(`--cpus` — 앱 CPU 포함) |
 | `snap-before.json` · `snap-after.json` (sse: + `snap-opened.json`) | summarize19 --snap | 앱 지표: `seat.seatmap.requests{mode,source}` · `age` · `redis.failures{op}` · `push.connections` · `signal.failures` · JVM 힙 · GC 멈춤 · 프로세스 CPU |
 | `rows19.log.gz` | map19 | 행(§3.2) — k6 `--log-format=json` 줄의 `msg`가 행 JSON |
@@ -59,12 +62,12 @@
 | `k6-window.json` | run19 | `{t0_ms, t1_ms, exit, clock_offset_ms_given, pc_cpus}`(PC ms — 부하 창 · `pc_cpus` = PC 코어 수(nproc) — k6 CPU 포화 판정 §8) |
 | `clock-offset.json` | run19 | 부하 앞 · 뒤 시계 차(lib.sh clock_offset) |
 | `timeline-stats.jsonl` | run19 | `docker stats` 1초 — 이 프로젝트 app · db · redis만: `{t_ms(PC), Name, CPUPerc, MemUsage, …}` |
-| `timeline-client.jsonl` | run19 | k6 PC 5초: `{t, k6_pcpu, k6_rss_kb, load, mem_avail_kb}` |
+| `timeline-client.jsonl` | run19 | k6 PC 5초: `{t, k6_pcpu, k6_rss_kb, load, mem_avail_kb}` — k6 값은 **run19가 띄운 측정 k6의 PID**(`.k6.pid` — 이름으로 고르지 않는다 · 하네스 리뷰 루프 2 L5) · k6가 없으면 null |
 | `consistency.json` | lib.sh | `/internal/consistency` — `v_*` 키가 위반 수 |
-| `db-dump.json` | run19 | `{seats, available, held:[HELD 좌석 id], reserved, holds:[{seat, user, held_ms, expires_ms}], now_ms}` — `held`는 쓰기 기록 대조(최종 상태 — 명세 Q/A 33 ②) · `now_ms`(덤프 완료 · DB 시계)는 홀드 TTL 검사(§4) |
+| `db-dump.json` | run19 | `{seats, available, held:[HELD 좌석 id], reserved, holds:[{seat, user, held_ms, expires_ms}], now_ms}` — `held`는 쓰기 기록 대조(최종 상태 — 명세 Q/A 33 ②) · `now_ms`(덤프 완료 · DB 시계)는 홀드 TTL 검사(§4 — 덤프 구간) |
 | `app.log.gz` · `db.log.gz` · `redis.log.gz` · `logs-status.txt` | run19 | 컨테이너 로그(회차 시작부터) |
 | `pc-link.json` | pclink14 | PC 링크 끊김 `{readable, down, …}` |
-| `samples/`(resource) | run19 | `index.jsonl` 줄 `{i, t_ms, ce, code, size, time_total, time_starttransfer}` · `s<i>.body`(curl 원본 — gzip을 풀지 않은 본문 · 머리 제외) · `s<i>.hdr` |
+| `samples/`(resource) | run19 | `index.jsonl` 줄 `{i, t_ms, ce, code, size, time_total, time_starttransfer}` · `s<i>.body`(curl 원본 — gzip을 풀지 않은 본문 · 머리 제외) · `s<i>.hdr`(표본 사이 `DECODE_GAP_S` 2초) |
 | `decode.json`(resource) | decode19 | §6 |
 | `stale.json` | stale19 | `{bad_rows, false_hold, stale}` §5 |
 | `sse-opened.json` · `sse-conns.jsonl` · `sse-frames.jsonl.gz` · `sse-window.json` · `sse19.log`(sse) | sse19 · run19 | §7 |
@@ -107,7 +110,7 @@
 | `r` 해제 | `st` · `it` · `u` · `seat` · `hid` · `t0` · `t1` · `s`(204) · `c` · `ms` |
 
 - 고르는 사용자: 생각 시간 · 좌석 고르기 · 해제 여부 · 해제 지연 = 시드 `SEED|STAGE|REP|pick|it`(lib14.js mulberry32 · fnv1a — 같은 rep이면 앱 CPU가 달라도 같은 흐름). 사용자 = `USER_BASE[단계] + it`(1인 한도 2에 걸리지 않음).
-- 헛선점 = `h`의 `s` 409 + `c` `SEAT_NOT_AVAILABLE`.
+- 헛선점 = `h`의 `s` 409 + `c` `SEAT_NOT_AVAILABLE` ÷ 응답 받은 선점(`s` 201 · 409 — §5).
 - 예정 송신(하네스 리뷰 K12) = `ss` + `it` × 1000 ÷ 도착률(`v` = 그 계단 도착률 · `m` = W) — constant-arrival-rate의 반복 번호는 보내지 못한 반복에는 붙지 않는다(로컬 k6 v2.4.0 실측:
   보내지 못한 반복이 생기면 번호가 밀려 송신 지연이 커 보인다) → 보내지 못한 반복이 있는 시나리오는 송신 지연을 재지 않는다(§8).
 
@@ -116,7 +119,7 @@
 - 공통: `stage · cell · rep · cpus · slot · fixed · config · steps[] · false_hold · false_hold_by_step[] · hold_all{n, p50, p99} · pick{planned, rows, dropped} · resources{app|db|redis: n, cpu_mean(코어), mem_max_mib, mem_p50_mib}` ·
   `resources_by_step[]`(계단마다 warm 뒤) · `write_record` · `consistency{violations, max_per_user}` · `app_metrics`(스냅숏 차 — 좌석 맵 요청 `source` · Redis 실패 `op` · GC) · `reasons` · `status`.
 - 공통(하네스 리뷰 루프 1): `coverage{stats:[계단마다 {app|db|redis: {n, max_gap_ms}}], pc{n, max_gap_ms}}`(K4) · `send{lag_n, lag_ms_p50 · p99 · max, skipped[], over_steps[], k6_pcpu_max, pc_cpus}`(K12) ·
-  `hold_ttl_check{first_hold_t0, dump_now_ms, ttl_ms}`(K6) · sse는 `sse.hold`(§7).
+  `hold_ttl_check{first_hold_t0, k6_end_ms, dump_now_ms, ttl_ms}`(K6 · 루프 2 L1 — `k6_end_ms` = `k6-window.t1_ms` + `clock_offset_ms_given`) · sse는 `sse.hold` · `sse.open`(§7).
 - `steps[i]` = `{step, rate, planned, iterations, dropped, n, ok, s5, conn, oth, judged, gzip, view_p50, view_p99, ttfb_p99, cl_p50, data_received, hold_n, hold_fail, hold_p50, hold_p99, hold_p99_inf,
   hold_p99_ok, hold_required, pick_n, pick_s5, pick_conn, pick_dropped, conn_tmo, err_rate, pass, why[]}`.
   `hold_*` = 그 계단 `h` 행 중 계단 시작 + warm 뒤에 보낸(`el`) 것 — 201 · 409는 `ms` · **실패(상태 0 · 5xx)는 무한대**(하네스 리뷰 K1 · 가장 가까운 순위 백분위). p99가 무한대면 `hold_p99` = null · `hold_p99_inf` = true.
@@ -130,13 +133,17 @@
 - **과부하 허용(`overload_tolerated`)**: resource · tfind에서 기준을 어긴 계단이 있으면(처음 어긴 계단부터) k6 gracefulStop이 끝나지 않은 반복을 끊고 표본 요청이 시간 초과되어
   `request-count-mismatch`(그 계단부터 · 고르는 사용자 전체) · `write-record-mismatch` · `sample-missing` · `decode-missing`이 날 수 있다 — 이것들은 무효 사유가 아니라 `overload_tolerated`에 적는다
   (어김 자체가 결과다 · 그 회차의 화면 나이 · 클라이언트 시간은 비교에 쓰지 않는다). 기준을 지킨 계단 · 회차에서는 그대로 무효다. `quiet-timeout-load`(부하 뒤 밀린 요청이 180초 안에 안 끝남)도 같다(K6).
+  하네스 리뷰 루프 2: `hold-ttl-dump-exceeded`(첫 선점 ~ 덤프 ≥ TTL — 과부하 회차는 quiet가 길어 넘을 수 있다 · L1) · `stale-unexplained`(gracefulStop이 끊은 쓰기는 응답 기록이 없다 · L3)도 같다.
+  **같은 대우를 받지 않는 것**: `hold-ttl-load-exceeded`(첫 선점 ~ k6 끝 ≥ TTL — 화면 나이 · 쓰기 기록의 전제가 깨짐) · `decode-shape-mismatch`(과부하와 무관)는 과부하 회차에서도 무효다.
 - **resource**: `stale`(§5) · `stale_samples{rows, good, expected}` · `decode`(§6 요약) · `client_ms{p50, p99}` = 조회 p50 · p99 + 해제+파싱 p50 · p99 ·
   `resource` = 계단마다 같은 지표 한 줄 `{cpus, rate, pass, why[], view_p50, view_p99, hold_p99, err_rate, client_p50, client_p99, decode_p50, decode_p99, wire_bytes(본문 — §6 표본),
-  false_hold, stale_late_p50, stale_late_p99, stale_late_frac, app_cpu, app_mem_max_mib, db_cpu, redis_cpu(판정 구간 docker stats), redis_failures(앱 지표 seat.seatmap.redis.failures 증가 — op 합 · 카운터 없음 = 0),
+  false_hold, stale_late_p50, stale_late_p99, stale_late_frac(설명 안 되는 화면 값이 있는 회차는 null · `stale_excluded` = `unexplained` — L3), app_cpu, app_mem_max_mib, db_cpu, redis_cpu(판정 구간 docker stats), redis_failures(앱 지표 seat.seatmap.redis.failures 증가 — op 합 · 카운터 없음 = 0),
   network_bound(identity 셀 · 그 회차 부하 > IDENTITY_NET_RATE — 회차 단위 표지 · 캠페인 판정은 §9의 계획 단계 net_bound를 쓴다)}`.
 - **tfind**(dry-run 도구 — T는 이것으로 찾은 500/s를 Q/A 30에서 고정): `tfind = {first_fail, limit, cpus}` — 한계 = 처음 어긴 계단 바로 아래 계단의 도착률(첫 계단부터 어기면 0 · 다 지키면 마지막 계단) = T 후보. `summarize19.py --tfind <회차 폴더>`가 출력한다(status ok · 한계 > 0이 아니면 exit 1).
-- **sse**: `sse = {conns, ready, snap_ms_p50 · p99(연결 → 첫 맵), snap_bytes_p50, container_mem{before_mib, after_mib, per_conn_kib}, heap{…}, propagation}` · `resources_write`(저속 쓰기 창).
-  연결당 메모리 = (모든 연결이 첫 맵을 받은 뒤 6초의 앱 컨테이너 메모리 중앙값 − 열기 전 6초 중앙값) ÷ 준비된 연결 수(20만 외삽은 결과 문서에서 추정으로만).
+- **sse**: `sse = {conns, ready(열기 끝에 준비된 연결), open{conns, ready, server_side, client_side, waiting, timeout}(§7), no_receivers, snap_ms_p50 · p99(연결 → 첫 맵), snap_bytes_p50,
+  container_mem{before_mib, after_mib, per_conn_kib, win_s, n_before, n_after}, heap{…}, propagation, hold}` · `resources_write`(저속 쓰기 창).
+  연결당 메모리 = (모든 연결이 첫 맵을 받은 뒤 `SSE_MEM_WIN_S`(10초)의 앱 컨테이너 메모리 중앙값 − 열기 전 10초 중앙값) ÷ 준비된 연결 수(20만 외삽은 결과 문서에서 추정으로만 · 준비 0이면 null).
+  창 = docker stats 실제 간격(스모크 최대 4.3초)의 2배 이상 · **창 안 앱 메모리 표본 0 = `stats-sparse`**(하네스 리뷰 루프 2 L10). run19는 표본기 시작 뒤 창만큼 지나 연결을 열고, 첫 맵 뒤 창만큼 기다려 스냅숏 · 쓰기를 시작한다.
 
 ## 5. 화면 나이 · 헛선점(`stale19.py` — M5)
 
@@ -144,24 +151,36 @@
 - 표본 `v`(받은 시각 `t1`)마다 `t1`까지 바뀐 적 있는 좌석(touched)에서: 보인 값 ≠ 실제 값이면 — 다음 쓰기(응답이 `t1` 뒤)를 **표본 받기 전에 보냈고**(쓰기 `t0` < 표본 `t1`) 그 값이 보인 값이면 **앞섬**
   (그 쓰기의 응답 시간 [t0, t1] 안에 커밋이 있어 표본이 먼저 볼 수 있다 · 늦음 아님 — 하네스 리뷰 K9: 표본 뒤에 보낸 쓰기는 앞섬 근거가 아니다 · `STALE_AHEAD_TOL_MS`는 없앴다) ·
   아니면 **늦음 = t1 − 마지막 바뀐 시각**. 한 번도 안 바뀐 좌석을 팔림으로 보이면 **설명 안 됨**.
+- **설명 안 됨 > 0 = 하네스 무효 `stale-unexplained`**(하네스 리뷰 루프 2 L3 — 맵 값이나 쓰기 기록 중 하나가 틀렸다 · 종료 시 정합성 0만으로는 맵 값 오류를 잡지 못한다 · M3 · M5):
+  재측정 · 반복되면 stuck으로 사람이 본다. 과부하 회차(§4)는 결과로 두되 그 회차의 화면 나이는 비교에서 뺀다(resource 줄 `stale_*` = null).
 - `late_frac` = 늦은 (표본, 좌석) ÷ touched (표본, 좌석) · `late_ms_p50 · p99`(늦은 쌍) · `resp_late_ms_p50 · p99`(표본마다 가장 늦은 좌석 — 없으면 0) · `ahead_pairs` · `unexplained`.
+- **헛선점**(`false_hold` — `{attempts, responded, failed, ok, not_available, other, ratio}`) = `SEAT_NOT_AVAILABLE` ÷ **응답 받은 선점**(`s` 201 · 409 — 하네스 리뷰 루프 2 L8: 상태 0 · 5xx는
+  '빈자리로 본 좌석이 이미 팔렸나'에 답하지 않아 분모에서 뺀다 · `failed`로 따로 센다) · **회차 전체 `h` 행**(예열 구간 · 판정 구간 밖 포함 — 모든 셀 같은 방식이라 공정성은 같다 · 판정 구간만이 아니다).
+  선점 시도(`attempts` — h 행 전부) 0 = `no-holds`. 캠페인 비교(§9)는 최대 계단의 **유효 회차 모두**(판정 실패 회차 포함 — 감사 3: 실패 회차에도 응답 받은 선점은 비교 자료)의 중앙값.
 - 서버 지표 `seat.seatmap.age`는 형태 사이 비교에 쓰지 않는다(M8). DB 기록(`db-dump.json holds[].held_ms`)은 바뀐 시각에 쓰지 않는다 — 최종 상태 대조에만(명세 Q/A 33 ② · 응답 시각이 커밋보다 늦어 화면 나이가 그만큼 작게 나올 수 있음).
 
 ## 6. 해제 · 파싱(`decode19.py` — Q/A 16 · 21)
 
 - resource 회차 부하 중(warm + 5초 뒤 2초 간격) curl로 실제 응답 `DECODE_SAMPLES`개를 원본으로 저장 → 부하가 끝나고 스택을 내린 뒤 PC에서 표본마다 `DECODE_REPEAT`번: 해제(gzip이면 `gzip.decompress`) · 파싱(`json.loads`).
-- `decode.json` = `{repeat, errors, samples, measurements, gunzip_ms_p50 · p99, parse_ms_p50 · p99, decode_ms_p50 · p99(같은 반복의 해제+파싱), wire_bytes_p50(전송 본문), json_bytes_p50, per_sample[]}`.
-  파싱 시간은 Python json 값 — 셀 사이 비교용.
+- `decode.json` = `{repeat, errors, shape_errors, samples, measurements, gunzip_ms_p50 · p99, parse_ms_p50 · p99, decode_ms_p50 · p99(같은 반복의 해제+파싱), wire_bytes_p50(전송 본문), json_bytes_p50,
+  per_sample[{…, seats, shape}]}`. 파싱 시간은 Python json 값 — 셀 사이 비교용.
+- **표본마다 좌석 수 · 형태를 시드와 대조**(하네스 리뷰 루프 2 L6): 배열 · 원소 `{seatId 정수, available 참거짓}` · seatId 중복 없음 · 길이 = `plan.json seed.seats`(1만).
+  어긋나면 `shape_errors`에 적고 회차는 `decode-shape-mismatch`(하네스 — 다른 크기의 본문 바이트 · 해제 · 파싱 시간이 1만 석 결과로 집계되지 않게 · `shape_errors`가 없는 decode.json도 같음).
 
 ## 7. SSE(`sse19.py` — Q/A 7 · 11 · 20)
 
-- 연결을 초당 `SSE_OPEN_RATE`개로 연다(HTTP/1.1 · chunked 풀기 · 표준 라이브러리 asyncio). 모든 연결이 첫 `snapshot`을 받거나 `SSE_OPEN_TIMEOUT_S`가 지나면 `sse-opened.json` `{t_ms, t_all_sent, conns, ready, failed, timeout}`
-  → run19가 5초 뒤 스냅숏(`snap-opened.json`) → 저속 쓰기(map19 pick만 — `SSE_WRITE_RATE`/s × `SSE_WRITE_S`초) → `SSE_SETTLE_S` 뒤 멈춤 파일 → 연결을 닫고 기록.
+- 연결을 초당 `SSE_OPEN_RATE`개로 연다(HTTP/1.1 · chunked 풀기 · 표준 라이브러리 asyncio). 모든 연결이 첫 `snapshot`을 받거나(또는 닫히거나) `SSE_OPEN_TIMEOUT_S`가 지나면 `sse-opened.json` `{t_ms, t_all_sent, conns, ready, failed, timeout}`
+  → run19가 `SSE_MEM_WIN_S`(10초) 뒤 스냅숏(`snap-opened.json`) → 저속 쓰기(map19 pick만 — `SSE_WRITE_RATE`/s × `SSE_WRITE_S`초) → `SSE_SETTLE_S` 뒤 멈춤 파일 → 연결을 닫고 기록.
+- **열기 단계**(`sse.open` — 하네스 리뷰 루프 2 L2): `sse-opened.json t_ms`에 준비되지 않은 연결(첫 맵이 없거나 그 전에 닫힘)을 아래 '닫힌 사유'로 나눈다 —
+  서버 쪽(`http <상태>` · `eof` · `end` · `IncompleteReadError`) = **결과**(`ready` · `server_side`로 보고 · 무효 아님) · 클라이언트 · 환경 쪽 = 무효(`sse-conn-error` · `sse-client-error`) ·
+  첫 맵도 종료도 없음(시한 초과 · `timeout` 참) = 하네스 무효 `sse-open-timeout`. 기록한 연결 수 ≠ 계획 = `sse-missing`.
 - `sse-conns.jsonl` 줄 `{c, t_open, t_hdr, status, t_snap, snap_bytes, n_change, n_ping, err, t_close}` · `sse-frames.jsonl.gz` 줄 `{c, t, s:[[좌석, 빔 여부]…]}` ·
   `sse-window.json` `{t_start_ms, t_opened_ms, t_write0_ms, t_write1_ms, t_stop_ms}`(PC ms).
 - 전파 지연(`propagation`): 연결 c가 쓰기 w(`h` 201 · `r` 204)를 받아야 하는 조건 = 첫 맵을 w 송신 전에 받았고 w 응답 전에 닫히지 않음. c의 그 좌석 change 중 w 송신 뒤 ·
   같은 좌석에 같은 값을 쓰는 다음 쓰기 송신 전에 처음 w의 값을 실은 것 → 지연 = 도착 − w 응답 받은 시각(음수 가능). 그 창에 다른 값 change만 있으면 **합쳐짐** · 아무것도 없으면 **놓침**.
-  `{expected, delivered, coalesced, missed, miss_frac, lat_ms_p50, lat_ms_p99, lat_ms_max}`. **놓친 비율은 결과다**(하네스 리뷰 K15 — 푸시가 실제로 놓친 것 · 무효 사유 아님) — 받아야 할 변경이 0이면(`miss_frac` null) `sse-no-writes`.
+  `{expected, delivered, coalesced, missed, miss_frac, lat_ms_p50, lat_ms_p99, lat_ms_max}`. **놓친 비율은 결과다**(하네스 리뷰 K15 — 푸시가 실제로 놓친 것 · 무효 사유 아님).
+  받아야 할 변경이 0이면(`miss_frac` null — 하네스 리뷰 루프 2 · 감사 4로 나눔): **쓰기 자체가 없었음**(선점 201 · 해제 204 행 0) = 하네스 무효 `sse-no-writes` ·
+  **모든 연결이 서버 쪽에서 거절 · 종료돼 받을 연결이 없었음** = 결과(`sse.no_receivers` 참) · 그 밖(연결은 있는데 받을 변경 0) = 하네스 무효 `sse-no-receivers`.
 - **연결 유지(`sse.hold` — 하네스 리뷰 K8)**: `{ready, alive_write0, alive_write1(쓰기 창 시작 · 끝에 살아 있던 준비된 연결), closed_server, closed_client, closed_server_in_write, closed_client_in_write}`
   (시각 = `sse-window` PC ms + `k6-window.clock_offset_ms_given`). 닫힌 사유(`sse-conns.jsonl err`)의 구분:
   · **서버 쪽 종료 = 결과**(유지 연결 수 · 종료 수로 보고 · 무효 아님): `eof`(읽기 EOF) · `end`(chunked 끝 조각) · `IncompleteReadError`(조각 도중 EOF) · `http <상태>`(200 아닌 응답).
@@ -176,11 +195,11 @@ status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summari
 |---|---|---|
 | `k6-conn-error` | 환경 | sse: 연결 실패(상태 0) 하나라도 · resource · tfind: (처음 어긴 계단까지 중) 연결 실패(조회 + 고르는 사용자)가 있는 계단에 **서버 쪽 근거가 없음** — 서버 쪽 근거 = 성공 응답이 느림(조회 p99 > 상한 · 성공한 선점 p99 `hold_p99_ok` > 상한) · **시간 초과 상태 0이 있음**(`conn_tmo` > 0 — 걸린 시간 ≥ `TIMEOUT_EVIDENCE_FRAC`(0.9) × `K6_REQ_TIMEOUT_S`(60초) = 54초: 조회는 k6 `view_tmo_<i>` · 고르는 사용자는 행의 t1 − t0 · 서버가 답하지 않음 — 메인 판정 · 바로 끝난 상태 0(연결 거부 · 리셋)만 환경 후보) · 판정 표본 0(`no-sample`)이면 그 판정 구간 앱 CPU 평균 ≥ `SERVER_SAT_FRAC`(0.9) × c(하네스 리뷰 K10). 근거가 있으면 결과(오류율로 센다) |
 | `k6-send-lag` | 환경 | 서버가 버틴 계단(조회 p99 · 성공한 선점 p99 ≤ 상한 — sse는 계단 없이)에서 송신 지연(§3.2 — 실제 송신 − 예정 송신) p99 > `SEND_LAG_P99_MAX_MS`(1000ms) · 보내지 못한 반복이 있는 시나리오는 재지 않음(K12 — 서버 지연과의 상관만으로 PC 원인이라 하지 않는다) |
-| `k6-cpu-saturated` | 환경 | 부하 창 k6 CPU(PC 표본 `k6_pcpu` — ps 수명 평균) 최대 ≥ `K6_CPU_SAT_FRAC`(0.9) × `pc_cpus` × 100%(K12) |
+| `k6-cpu-saturated` | 환경 | 부하 창 k6 CPU(PC 표본 `k6_pcpu` — ps 수명 평균 · run19가 띄운 k6의 PID) 최대 ≥ `K6_CPU_SAT_FRAC`(0.9) × `pc_cpus` × 100%(K12) |
 | `sse-conn-error` | 환경 | SSE 연결이 OSError 계열로 닫힘(§7 — K8) |
 | `pc-cpus-missing` · `send-lag-missing` | 하네스 | `k6-window.json`에 `pc_cpus` 없음 · 송신 지연을 잴 행(`v` · `m`)이 있는데 하나도 못 잼(`ss` 없음) |
-| `stats-sparse` · `pc-sample-sparse` | 하네스 | 판정 구간(계단마다 · sse는 부하 창)의 app · db · redis docker stats 표본이 없거나 최대 간격(앞뒤 끝 포함) > `STATS_MAX_GAP_S`(10초) · 부하 창 PC 표본이 없거나 최대 간격 > `PC_SAMPLE_MAX_GAP_S`(15초)(K4) |
-| `hold-ttl-exceeded` · `hold-ttl-unknown` | 하네스 | 첫 선점 성공(보낸 시각) ~ DB 덤프 완료(`now_ms`) ≥ 홀드 TTL(300초 — 가정 2 · K6) · `now_ms` 없음 |
+| `stats-sparse` · `pc-sample-sparse` | 하네스 | 판정 구간(계단마다 · sse는 부하 창)의 app · db · redis docker stats 표본이 없거나 최대 간격(앞뒤 끝 포함) > `STATS_MAX_GAP_S`(10초) · 부하 창 PC 표본이 없거나 최대 간격 > `PC_SAMPLE_MAX_GAP_S`(15초)(K4). **표본 = 파싱 가능한 값을 가진 행**(하네스 리뷰 루프 2 L4 — docker stats는 CPU · 메모리 둘 다 · PC는 `k6_pcpu` · `mem_avail_kb` 둘 다 — '--' · null 행은 세지 않는다) · sse 연결당 메모리 창(§4)에 앱 메모리 표본 0(L10) |
+| `hold-ttl-load-exceeded` · `hold-ttl-dump-exceeded` · `hold-ttl-unknown` | 하네스 | 홀드 TTL(300초 — 가정 2 · K6 · 루프 2 L1)을 두 구간으로: 첫 선점 성공(보낸 시각) ~ **k6 끝**(`k6_end_ms`) ≥ TTL = `-load-`(화면 나이 · 쓰기 기록의 전제 — 과부하여도 무효) · ~ **DB 덤프 완료**(`now_ms`) ≥ TTL = `-dump-`(과부하 회차는 `overload_tolerated` · 통과 회차는 무효) · `now_ms` · k6 창 없음 = `-unknown`. 예산: `plan19.py --budget`이 구간별 최악(부하 + gracefulStop · + `QUIET_MAX_S` + `COLLECT_S`)과 통과 회차의 quiet 허용 시간을 출력 — 허용 ≤ 0이면 문제 |
 | `quiet-timeout` · `quiet-timeout-load` | 하네스 | `quiet.log` 상한(180초) 도달(K6) — `-load`(부하 뒤)는 기준을 어긴 회차에서 `overload_tolerated` |
 | `pc-mem-low` | 환경 | PC MemAvailable < `PC_MEM_RUN_MIN_KB`(부하 중 5초 표본) |
 | `pc-link-down` | 환경 | PC 링크 끊김 ≥ 1 |
@@ -191,10 +210,12 @@ status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summari
 | `request-count-mismatch` | 하네스 | 계단마다 보낸 + 보내지 못한 반복 ≠ 계획(±1) · 응답 수 ≠ 보낸 반복 · 고르는 사용자 맵 행 + 보내지 못한 반복 ≠ 계획(±1) |
 | `accept-encoding-mismatch` | 하네스 | gzip 셀의 200 중 gzip 아닌 것 · identity 셀의 gzip 응답 |
 | `sample-missing` | 하네스 | resource 표본(좌석 수 = 1만 · 파싱 성공) < 기대(보낸 반복 ÷ `SAMPLE_EVERY`) × (1 − `SAMPLE_MISSING_MAX`) |
+| `stale-unexplained` | 하네스 | 화면 나이 표본에 쓰기 기록으로 설명할 수 없는 값(한 번도 바뀌지 않은 좌석이 팔림)이 하나라도 — §5(과부하 회차는 `overload_tolerated` · 화면 나이 비교 제외) |
+| `decode-shape-mismatch` | 하네스 | resource 해제 · 파싱 표본의 좌석 수 · 형태가 시드와 다름(§6 — 과부하와 무관) |
 | `decode-missing` · `decode-failed` | 하네스 | resource 해제 · 파싱 표본 < `DECODE_SAMPLES` · 실패 |
 | `write-record-mismatch` | 하네스 | DB HELD 좌석 ≠ k6 쓰기 기록상 마지막이 선점인 좌석(가정 2) |
 | `no-holds` | 하네스 | resource · tfind에서 선점 시도 0 |
-| `sse-missing` · `sse-open-missing` · `sse-open-timeout` · `sse-no-writes` · `sse-client-error` · `sse19-exit-<n>` | 하네스 | SSE 기록 없음 · 첫 맵 시한 초과 · 받아야 할 변경 0 · 클라이언트 쪽 예외(§7) · 클라이언트 비정상 종료(놓친 비율 · 서버 쪽 종료는 결과 — K8 · K15) |
+| `sse-missing` · `sse-open-missing` · `sse-open-timeout` · `sse-no-writes` · `sse-no-receivers` · `sse-client-error` · `sse19-exit-<n>` | 하네스 | SSE 기록 없음(연결 수 ≠ 계획 포함) · 첫 맵 시한 초과(첫 맵도 종료도 없는 연결 — 서버 쪽 거절 · 종료는 결과 · 루프 2 L2) · 쓰기 자체가 없음 · 연결은 있는데 받을 변경 0(모두 서버 쪽 종료면 결과 — §7) · 클라이언트 쪽 예외(§7) · 클라이언트 비정상 종료(놓친 비율 · 서버 쪽 종료는 결과 — K8 · K15) |
 | `rows-missing` · `rows-broken` · `k6-summary-missing` · `k6-window-missing` · `stats-missing` · `k6-exit-<n>` | 하네스 | 기록 없음 · 깨짐 · k6 비정상 종료 |
 | `deploy-failed` · `compose-up-failed` · `compose-down-failed` · `unhealthy` · `app-instances-not-one` · `reset-failed` · `warmup-failed` · `seed-failed` · `clock-offset-bad` · `app-config-failed` · `app-snap-failed` · `app-log-missing` · `end-check-failed` · `db-dump-failed` · `db-dump-missing` · `consistency-missing` · `stale-failed` · `meta-write-failed` · `summarize-failed` | 하네스 | 회차 절차 실패(summarize-failed는 캠페인이 멈춘다 — exit 8) |
 | `defect:consistency` | 결함 | `/internal/consistency`의 `v_*` > 0(M3 — 결과가 아니라 결함 · 멈추고 보고) |
@@ -225,9 +246,13 @@ status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summari
   네트워크에 막힌 셀은 `rate_note` = '잰 부하 150/s(Q/A 32 — 회선 아래 · 최대 계단만) · T 500/s에서는 네트워크에 막힘(계산 — …)'.
 - `table[셀]` = `{state(ok · stuck · incomplete), rate(T), needed_by_rep, needed, needed_median, agree, nonmonotonic_reps, network_bound, c_t, d_est_cores, ct_status, ct_status_text, t_rate, d_rate, est_note?, rate_note?,
   per_c{"c": 계단 칸}, at_max(최대 계단 칸의 지표), verdict?(네트워크에 막힘 사유 · 최대 계단 실패)}` ·
-  계단 칸 = `{measured(유효 회차 수), pass, fail, skipped_reps, skipped_stuck_reps, stuck_reps, note?, network_bound, 지표 중앙값 + _range}`(지표 = §4 resource 줄).
+  계단 칸 = `{measured(유효 회차 수), pass, fail, skipped_reps, skipped_stuck_reps, stuck_reps, note?, network_bound, 지표 중앙값 + _range + _none}`(지표 = §4 resource 줄).
+  **값 없는 회차를 조용히 빼지 않는다**(하네스 리뷰 루프 2 L7): `<키>_none` = 값 없는 회차 수 · 조회 p50 · p99 · 선점 p99(값 없음 = 실패한 선점 무한대 · 판정 표본 없음)는
+  **무한대로 둔 순위 중앙값**(`<키>_inf` 참이면 중앙값이 무한대 — 값은 null · 표에 `∞`) · 범위(`_range`)는 유한 값만.
   **화면 나이 · 클라이언트 시간**(`client_p50 · p99` · `decode_p50` · `stale_late_p50 · p99 · frac`)의 중앙값 · 범위는 **판정 실패(pass = false) 회차를 뺀다** — 실패 회차 값은 `<키>_failed`에 따로(하네스 리뷰 K11).
-- **판정(`decision` — Q/A 31 · Q/A 26을 바꿈 · 값은 plan19)**: 방식이 빠졌거나 `state ≠ ok`이면 `incomplete`(판정하지 않음).
+- **판정(`decision` — Q/A 31 · Q/A 26을 바꿈 · 값은 plan19)**: 방식이 빠졌거나 `state ≠ ok`이면 `incomplete`(판정하지 않음) — 단 **판정 후보가 될 수 없는 셀(네트워크에 막힌 identity)만
+  `stuck`**이면 판정을 계산하되 `provisional` = 참(잠정) · `campaign_state` = `incomplete`(그 셀도 최대 계단 3회를 재야 한다 — 하네스 리뷰 루프 2 L11 · 감사 2) · 후보 셀이 stuck이거나
+  계단 미완 · 빠진 방식이 있으면 지금처럼 `incomplete`. 그 밖은 `provisional` = 거짓 · `campaign_state` = `complete`.
   `d_est_cores`가 있는 방식만 후보(캐시 없음 none도 같은 후보 — '캐시 없음이 통과하면 캐시 불필요' 규칙은 없다) · 네트워크에 막힌 셀 = `rejected` `network-bound` · 최대 계단 실패 = `max-step-fail`(D 추정 불가) →
   **최대 계단의 헛선점**이 같은 전송 형태 none 대비 +`DECIDE_FALSE_HOLD_PP`%p 안(값이 없으면 `판정 불가`) → `d_est_cores` 최소(`least-d-cores` · `d_est_cores` · `c_t`) →
   동률이면 더 단순한 쪽(`MODE_RANK` none < ttl < event < redis · 같은 방식이면 `FORM_RANK` bytes < objects) — 그래도 여럿이면 `best = null`(`simplest`에 남김 · 사람이 정함) ·
