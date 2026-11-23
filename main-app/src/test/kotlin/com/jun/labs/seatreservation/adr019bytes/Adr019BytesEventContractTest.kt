@@ -121,8 +121,9 @@ abstract class Adr019BytesEventContractBase : Adr019BytesHttpContractBase() {
 
             val old = slowGet.get(30, TimeUnit.SECONDS)
             assertEquals(200, old.status, "멈췄던 조회도 200: $old")
-            // §2 규칙(담는 형태 · 응답 압축 조건별 Content-Encoding · 한 겹 · application/json) — 본문은 경합 시점 값이라 자기 본문(한 번 푼 것)과 대조
-            assertBytesResponse(old, true, runCatching { old.decodedOnce() }.getOrDefault(old.body), "멈췄던 조회도 §2 규칙")
+            // §2 규칙(담는 형태 · 응답 압축 조건별 Content-Encoding · 한 겹 · application/json) + 본문 = 그 조회가 DB를 읽은 시점(선점 전)의 objects 응답 o1
+            // (S4′ — 멈췄던 조회 자신은 읽은 그 시점의 맵을 낸다. o1과 그 DB 읽기 사이에 쓰기는 없다)
+            assertBytesResponse(old, true, o1, "멈췄던 조회는 읽은 시점(선점 전)의 맵을 §2 규칙으로 낸다")
         } finally {
             release.countDown()
             SeatMapHooks.afterDbRead(null)
