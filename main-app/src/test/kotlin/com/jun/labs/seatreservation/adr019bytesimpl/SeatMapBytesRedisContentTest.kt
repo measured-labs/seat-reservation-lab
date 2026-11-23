@@ -342,5 +342,7 @@ class SeatMapBytesRedisGzipContentTest : SeatMapBytesRedisContentCases(gzipped =
 }
 
 @Import(RedisTestcontainersConfiguration::class)
-@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES, ENCODING_IDENTITY])
+// 본문 크기 상한 시험이 16MiB 안팎의 identity 값을 Redis에서 받는다 — 기본 명령 제한 시간(200ms)에 걸리면 크기 판정이 아니라
+// 제한 시간 실패로 같은 결과(get 실패 · DB)가 나와 시험이 상한을 가려내지 못하고, 경계(정확히 상한) 적중은 거짓 실패한다
+@TestPropertySource(properties = [MAP_REDIS, FORM_BYTES, ENCODING_IDENTITY, "seat.seat-map.redis-timeout=30s"])
 class SeatMapBytesRedisIdentityContentTest : SeatMapBytesRedisContentCases(gzipped = false)
