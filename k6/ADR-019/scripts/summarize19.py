@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""ADR-019 회차 · 캠페인 판정(하네스 설계 §4~§6(재합의 3) · 계약 INTERFACE.md §4 · §8 · §9). 판정 값의 출처는 plan19.py(plan.json judge)다.
+"""ADR-019 회차 · 캠페인 판정(하네스 설계 §4~§6(재합의 3) · 재합의 4(Q/A 30 · 31) · 계약 INTERFACE.md §4 · §8 · §9). 판정 값의 출처는 plan19.py(plan.json judge)다.
 
     summarize19.py --rep <회차 폴더>               → <회차>/summary19.json · 마지막 줄 = status(ok · invalid:<사유,…> · defect:<사유>)
-    summarize19.py --campaign <단계 폴더>          → <단계>/campaign19.json(resource = 방식별 필요 자원 · 계단 표 · 최대 계단 비교 · Q/A 26 판정 / sse = 연결 계단 표) · 표 출력
-    summarize19.py --next <resource 단계 폴더> <회차> <셀>  → 'run <c> <시도>'(다음에 잴 앱 CPU 계단 · 시도 번호) | 'done …'(그 자리 끝 — stuck:<무효로 남은 계단> · skipped:<통과한 계단 위라 측정 안 함>)
+    summarize19.py --campaign <단계 폴더>          → <단계>/campaign19.json(resource = 방식별 c(T) · D 추정 필요 코어 · 계단 표 · 최대 계단 비교 · Q/A 31 판정 · 자원 배수 /
+                                                     sse = 연결 계단 표) · 사람이 읽는 표 출력
+    summarize19.py --next <resource 단계 폴더> <회차> <셀>  → 'run <c> <시도>'(다음에 잴 앱 CPU 계단 · 시도 번호) | 'done …'(그 자리 끝 — stuck:<무효로 남은 계단> ·
+                                                     skipped:<통과한 계단 위라 측정 안 함> · net_bound:<네트워크에 막혀 재지 않는 계단>)
     summarize19.py --tfind <tfind 회차 폴더>       → T 후보(기준을 겨우 지키는 조회 도착률 — 정수 한 줄) · 못 정하면 exit 1
     summarize19.py --snap <BASE_URL>               → 앱 지표 스냅숏 JSON 한 줄(seat.seatmap.* · JVM 힙 · GC · 프로세스 CPU) · 실패면 exit 1
 
 무효 분류(M4 · ADR-018 규칙): 환경(env — 재측정) = k6-conn-error · pc-mem-low · pc-link-down · 하네스(harness — 재측정) = 그 밖의 무효 사유 ·
 결함(defect — 재측정하지 않음 · 멈추고 보고) = 정합성 위반(M3). 자원 계단 회차의 '기준 어김'(pass = false)은 무효가 아니라 결과다."""
 import json
+import math
 import re
 import statistics
 import sys
@@ -419,8 +422,9 @@ def rep_dir_of(root, cell, cpus, rep):
 
 
 def climb_state(root, rep, cell, ladder=None):
-    """자원 계단 자리(회차, 셀)의 오르기 상태 — plan19.climb에 유효 결과(pass · fail)와 stuck만 넣는다. 다음 계단이 'retry'면 같은 계단 재측정."""
-    ladder = list(ladder or plan19.CPU_STEPS)
+    """자원 계단 자리(회차, 셀)의 오르기 상태 — plan19.climb에 유효 결과(pass · fail)와 stuck만 넣는다. 다음 계단이 'retry'면 같은 계단 재측정.
+    네트워크에 막힌 셀(plan19.net_bound — Q/A 31)은 최대 계단 하나만 오른다(plan19.ladder_of)."""
+    ladder = plan19.ladder_of(cell, ladder)
     states = {c: stair_state(rep_dir_of(root, cell, c, rep)) for c in ladder}
     final = {c: s for c, s in states.items() if s in ("pass", "fail", "stuck")}
     cl = plan19.climb(final, ladder)
@@ -428,8 +432,11 @@ def climb_state(root, rep, cell, ladder=None):
 
 
 def next_action(root, rep, cell, ladder=None):
-    """'run <c> <시도>' | 'done defect:<c>' | 'done[ stuck:<c,…>][ skipped:<c,…>][ skipped_stuck:<c,…>]'(skipped = 통과한 계단 위라 측정 안 함)."""
+    """'run <c> <시도>' | 'done defect:<c>' | 'done[ stuck:<c,…>][ skipped:<c,…>][ skipped_stuck:<c,…>][ net_bound:<c,…>]'
+    (skipped = 통과한 계단 위라 측정 안 함 · net_bound = 네트워크에 막혀 최대 계단만 재고 재지 않는 계단 — Q/A 31)."""
     cs = climb_state(root, rep, cell, ladder)
+    full = list(ladder or plan19.CPU_STEPS)
+    nb = [c for c in full if c not in plan19.ladder_of(cell, full)]
     defect = [c for c, s in cs["states"].items() if s == "defect"]
     if defect:
         return f"done defect:{defect[0]:g}"
@@ -439,13 +446,38 @@ def next_action(root, rep, cell, ladder=None):
     stuck = [c for c, s in cs["states"].items() if s == "stuck"]
     j = lambda xs: ",".join(f"{x:g}" for x in xs)  # noqa: E731
     return " ".join(["done"] + ([f"stuck:{j(stuck)}"] if stuck else []) + ([f"skipped:{j(cs['skipped'])}"] if cs["skipped"] else [])
-                    + ([f"skipped_stuck:{j(cs['skipped_stuck'])}"] if cs["skipped_stuck"] else []))
+                    + ([f"skipped_stuck:{j(cs['skipped_stuck'])}"] if cs["skipped_stuck"] else []) + ([f"net_bound:{j(nb)}"] if nb else []))
 
 
 RES_KEYS = ("view_p50", "view_p99", "client_p50", "client_p99", "decode_p50", "wire_bytes", "false_hold", "stale_late_p50", "stale_late_p99",
             "stale_late_frac", "hold_p99", "err_rate", "app_cpu", "app_mem_max_mib", "db_cpu", "redis_cpu", "redis_failures")
 SKIP_NOTE = "통과한 계단 위라 측정 안 함"
 SKIP_STUCK_NOTE = "무효로 남은 계단 위라 측정 안 함"
+NET_NOTE = "네트워크에 막혀 측정 안 함(최대 계단만)"
+EST_NOTE = "추정(선형 — c(T) × D ÷ T · 캐시 방식은 실제로 선형보다 유리할 수 있음 · 앱 한 대가 아니라 총 코어)"
+CT_STATUS = {"ok": "ok", "incomplete": "계단 미완", "stuck": "무효로 남은 계단 있음", "max-fail": "최대 계단 실패 — D 추정 불가",
+             "net-bound": "네트워크에 막힘"}
+
+
+def cell_estimate(state, needed, rate, net_bound):
+    """방식 한 줄의 c(T) · D 추정 필요 코어(Q/A 30 · 31). c(T) = needed(3회 모두 통과한 가장 작은 계단) — 계단을 다 잰(state ok) 방식만 ·
+    네트워크에 막힌 셀은 c(T) · D 추정 없음 · 최대 계단 실패(needed 없음)도 D 추정 불가. T = 잰 부하(rate — 없으면 plan19.T_RATE).
+    D 추정 필요 코어 = c(T) × D ÷ T(선형 추정). → {c_t, d_est_cores, ct_status, ct_status_text, t_rate, d_rate, est_note?}."""
+    t = rate if rate is not None else plan19.T_RATE
+    if net_bound:
+        st = "net-bound"
+    elif state != "ok":
+        st = state if state in ("stuck", "incomplete") else "incomplete"
+    elif needed is None:
+        st = "max-fail"
+    else:
+        st = "ok"
+    c_t = needed if st == "ok" else None
+    out = {"c_t": c_t, "d_est_cores": (c_t * plan19.D_RATE / t) if c_t is not None and t else None, "ct_status": st, "ct_status_text": CT_STATUS[st],
+           "t_rate": t, "d_rate": plan19.D_RATE}
+    if out["d_est_cores"] is not None:
+        out["est_note"] = EST_NOTE
+    return out
 
 
 def needed_rule(needed_by_rep):
@@ -469,13 +501,15 @@ def resource_table(root, reps=None, ladder=None):
     top = ladder[-1]
     table = {}
     for cell in [c["name"] for c in plan19.CELLS]:
+        nb = plan19.net_bound(cell)
         per_c = {c: {"measured": 0, "pass": 0, "fail": 0, "skipped_reps": [], "skipped_stuck_reps": [], "stuck_reps": [], "_rows": []} for c in ladder}
-        needed_by_rep, done, any_run, nonmono = [], True, False, []
+        needed_by_rep, rep_done, done, any_run, nonmono = [], [], True, False, []
         for k in range(1, reps + 1):
-            cs = climb_state(root, k, cell, ladder)
+            cs = climb_state(root, k, cell, ladder)   # 네트워크에 막힌 셀은 최대 계단만(plan19.ladder_of)
             any_run = any_run or any(s is not None for s in cs["states"].values())
-            if cs["next"] is not None or any(s == "defect" for s in cs["states"].values()):
-                done = False
+            k_done = cs["next"] is None and not any(s == "defect" for s in cs["states"].values())
+            done = done and k_done
+            rep_done.append(k_done)
             needed_by_rep.append(cs["needed"])
             for c in cs["skipped"]:
                 per_c[c]["skipped_reps"].append(k)
@@ -501,16 +535,23 @@ def resource_table(root, reps=None, ladder=None):
                 per_c[c][key], per_c[c][key + "_range"] = _med(xs), _rng(xs)
             per_c[c]["network_bound"] = any(r.get("network_bound") for r in rows)
             rate = rate if rate is not None else next((r.get("rate") for r in rows if r.get("rate") is not None), None)
-            if per_c[c]["skipped_reps"]:
+            if nb and c != top:
+                per_c[c]["note"] = NET_NOTE
+            elif per_c[c]["skipped_reps"]:
                 per_c[c]["note"] = SKIP_NOTE
             elif per_c[c]["skipped_stuck_reps"]:
                 per_c[c]["note"] = SKIP_STUCK_NOTE
         stuck = any(per_c[c]["stuck_reps"] for c in ladder)
-        row = {"state": "ok" if done and not stuck else ("stuck" if done else "incomplete"), "rate": rate, "needed_by_rep": needed_by_rep,
-               **needed_rule(needed_by_rep), "nonmonotonic_reps": nonmono, "per_c": {f"{c:g}": v for c, v in per_c.items()},
+        row = {"state": "ok" if done and not stuck else ("stuck" if done else "incomplete"), "rate": rate, "needed_by_rep": needed_by_rep, "rep_done": rep_done,
+               **needed_rule(needed_by_rep), "nonmonotonic_reps": nonmono, "network_bound": nb, "per_c": {f"{c:g}": v for c, v in per_c.items()},
                "at_max": {k: v for k, v in per_c[top].items() if k in RES_KEYS or k.endswith("_range") or k in ("measured", "pass", "fail", "network_bound")}}
-        if row["needed"] is None and row["state"] == "ok":
-            row["verdict"] = "이 서버로 불가(최대 계단에서도 기준을 못 지킨 회차가 있음 — 필요 자원은 추정)"
+        row.update(cell_estimate(row["state"], row["needed"], rate, nb))
+        if rate is not None and rate != plan19.T_RATE:
+            row["rate_note"] = f"잰 부하 {rate:g}/s ≠ 계획 T {plan19.T_RATE}/s(스모크 등 — D 추정은 잰 부하로 나눔)"
+        if nb:
+            row["verdict"] = plan19.net_bound_reason()   # 계획 T 기준(네트워크에 막힘은 계획 단계 판정 — 잰 부하가 다르면 rate_note)
+        elif row["ct_status"] == "max-fail":
+            row["verdict"] = "최대 계단 실패 — 이 서버로 T를 못 버팀 · D 추정 불가 · 후보 제외"
         table[cell] = row
     return table
 
@@ -520,28 +561,45 @@ def _rank(name):
     return (plan19.MODE_RANK[c["mode"]], 0 if c["mode"] == "none" else plan19.FORM_RANK[c["cache_form"]])
 
 
+def _multiple(table, name):
+    """자원 배수(Q/A 31) = 같은 전송 형태 캐시 없음(none-<전송>)의 D 추정 필요 코어 ÷ 그 방식의 D 추정 필요 코어. 캐시 없음이 D 추정 불가(최대 계단 실패 ·
+    네트워크에 막힘 · 계단 미완)면 '캐시 없음 불가'."""
+    ref = "none-" + plan19.CELL[name]["transfer"]
+    rd, d = (table.get(ref) or {}).get("d_est_cores"), table[name].get("d_est_cores")
+    if rd is None:
+        return {"ref": ref, "value": None, "text": f"캐시 없음 불가({ref}: {(table.get(ref) or {}).get('ct_status_text', '없음')})"}
+    return {"ref": ref, "value": rd / d, "text": f"{rd / d:.2f}배({ref} {rd:g} ÷ {name} {d:g} — 추정)"}
+
+
 def decide_resource(table):
-    """Q/A 26 판정(값은 plan19 — 결과를 본 뒤 바꾸지 않는다):
-    ① 캐시 없음(none-gzip · none-identity 중 하나라도)이 최대 계단 안에서 T를 버티면(needed 있음) → 캐시 불필요(none) — 그 밖 방식의 자원 절감은 결과로만.
-    ② 못 버티면 → 필요 자원이 있는 방식 중 최대 계단의 헛선점이 같은 전송 형태 none 대비 +DECIDE_FALSE_HOLD_PP%p 안인 후보 → 필요 자원이 가장 작은 쪽 ·
-       동률이면 더 단순한 쪽(none < ttl < event < redis · bytes와 objects 동률이면 objects 아님). 그래도 여럿이면 best = None(사람이 정함 — tied · simplest에 남김).
-    ③ 어느 방식도 최대 계단에서 못 지키면 → 이 서버로 불가. 방식이 빠졌거나 계단을 다 못 잰 방식이 있으면 판정하지 않는다(incomplete)."""
+    """Q/A 31 판정(Q/A 26을 바꿈 · 값은 plan19 — 결과를 본 뒤 바꾸지 않는다):
+    · 방식이 빠졌거나 계단을 다 못 잰 방식(state ≠ ok)이 있으면 판정하지 않는다(incomplete).
+    · D 추정 필요 코어(c(T) × D ÷ T)가 있는 방식만 후보 — 네트워크에 막힌 셀(network-bound) · 최대 계단 실패(max-step-fail — D 추정 불가)는 뺀다.
+      캐시 없음(none)도 같은 후보다('캐시 없음이 통과하면 캐시 불필요' 규칙은 없앴다).
+    · 최대 계단의 헛선점이 같은 전송 형태 none 대비 +DECIDE_FALSE_HOLD_PP%p 안 → D 추정 필요 코어 최소 → 동률이면 더 단순한 쪽
+      (none < ttl < event < redis · bytes와 objects 동률이면 objects 아님). 그래도 여럿이면 best = None(사람이 정함 — tied · simplest에 남김).
+    · 자원 배수(multiple) = 캐시 없음의 D 추정 필요 코어 ÷ 고른 방식의 그것(캐시 없음이 D 추정 불가면 '캐시 없음 불가').
+    rule: incomplete · least-d-cores · no-candidate(헛선점 상한을 모두 넘음) · impossible(D 추정이 되는 방식 없음)."""
     names = [c["name"] for c in plan19.CELLS]
-    out = {"rule": None, "best": None, "candidates": [], "rejected": {}, "tied": [], "simplest": []}
+    out = {"rule": None, "best": None, "candidates": [], "rejected": {}, "tied": [], "simplest": [], "t_rate": plan19.T_RATE, "d_rate": plan19.D_RATE,
+           "est_note": EST_NOTE}
     missing = [n for n in names if n not in table]
     bad = [n for n in names if n in table and table[n]["state"] != "ok"]
     if missing or bad:
         out.update({"rule": "incomplete", "missing": missing, "not_ok": bad})
         return out
-    none_pass = {n: table[n]["needed"] for n in ("none-gzip", "none-identity") if table[n]["needed"] is not None}
-    if none_pass:
-        out.update({"rule": "1-none", "best": "none", "none_cells": none_pass, "note": "캐시 불필요 — 그 밖 방식의 자원 절감은 결과로만"})
+    est = []
+    for n in names:
+        if table[n].get("network_bound"):
+            out["rejected"][n] = "network-bound(네트워크에 막힘 — 최대 계단만 잼)"
+        elif table[n].get("d_est_cores") is None:
+            out["rejected"][n] = "max-step-fail(최대 계단 실패 — D 추정 불가)"
+        else:
+            est.append(n)
+    if not est:
+        out.update({"rule": "impossible", "note": "D 추정이 되는 방식 없음 — 모든 방식이 최대 계단 실패 또는 네트워크에 막힘"})
         return out
-    passing = [n for n in names if table[n]["needed"] is not None]
-    if not passing:
-        out.update({"rule": "3-impossible", "note": "이 서버로 불가 — 모든 방식이 최대 계단에서도 기준을 못 지킴"})
-        return out
-    for n in passing:
+    for n in est:
         ref = table["none-" + plan19.CELL[n]["transfer"]]
         fh, rfh = table[n]["at_max"].get("false_hold"), ref["at_max"].get("false_hold")
         if fh is None or rfh is None:
@@ -551,16 +609,61 @@ def decide_resource(table):
         else:
             out["candidates"].append(n)
     if not out["candidates"]:
-        out.update({"rule": "2-no-candidate", "note": "버티는 방식이 모두 헛선점 상한을 넘음"})
+        out.update({"rule": "no-candidate", "note": "D 추정이 되는 방식이 모두 헛선점 상한을 넘음"})
         return out
-    low = min(table[n]["needed"] for n in out["candidates"])
-    out["tied"] = sorted(n for n in out["candidates"] if table[n]["needed"] == low)
+    low = min(table[n]["d_est_cores"] for n in out["candidates"])
+    out["tied"] = sorted(n for n in out["candidates"] if math.isclose(table[n]["d_est_cores"], low, rel_tol=1e-9))
     best_rank = min(_rank(n) for n in out["tied"])
     out["simplest"] = [n for n in out["tied"] if _rank(n) == best_rank]
-    out["rule"] = "2-least-resource"
-    out["needed"] = low
+    out["rule"] = "least-d-cores"
+    out["d_est_cores"] = low
+    out["c_t"] = table[out["tied"][0]]["c_t"]
     out["best"] = out["simplest"][0] if len(out["simplest"]) == 1 else None
+    out["multiples"] = {n: _multiple(table, n) for n in out["simplest"]}
+    out["multiple"] = out["multiples"][out["best"]] if out["best"] else None
     return out
+
+
+def _f(x, nd=1):
+    return "-" if x is None else (f"{x:.{nd}f}" if isinstance(x, float) else str(x))
+
+
+def table_text(out):
+    """campaign19.json(resource) → 사람이 읽는 표(줄 목록). D 추정 칸은 '추정'으로 적는다(Q/A 30)."""
+    t, d = out["table"], out["decision"]
+    lines = [f"# 자원 계단 결과 — T {plan19.T_RATE}/s(직접 잼) · D {plan19.D_RATE}/s(필요 부하 — 직접 재지 않음) · 앱 CPU 계단 {out['ladder']}",
+             f"# D 추정 필요 코어 = c(T) × D ÷ T — {EST_NOTE}",
+             "| 방식 | 상태 | 회차별 처음 통과 | c(T) | D 추정 필요 코어(추정) | 최대 계단: 조회 p99 ms · 헛선점 · 앱 CPU · DB CPU | 비고 |",
+             "|---|---|---|---|---|---|---|"]
+    for c in plan19.CELLS:
+        n = c["name"]
+        r = t.get(n)
+        if r is None:
+            lines.append(f"| {n} | 잰 것 없음 | - | - | - | - | 계단 미완 |")
+            continue
+        m = r.get("at_max") or {}
+        fh = m.get("false_hold")
+        note = " · ".join(x for x in (r.get("verdict"), r.get("rate_note"), f"단조 아님 rep {r['nonmonotonic_reps']}" if r.get("nonmonotonic_reps") else None) if x)
+        byrep = ",".join(f"{x:g}" if x is not None else ("실패" if dn else "미완")
+                         for x, dn in zip(r.get("needed_by_rep", []), r.get("rep_done") or [True] * len(r.get("needed_by_rep", []))))
+        dtxt = "-" if r.get("d_est_cores") is None else f"{r['d_est_cores']:g}(추정)"
+        lines.append(f"| {n} | {r['state']} | {byrep} | {_f(r.get('c_t')) if r.get('c_t') is not None else r.get('ct_status_text')} | {dtxt} | "
+                     f"{_f(m.get('view_p99'))} · {'-' if fh is None else f'{fh * 100:.1f}%'} · {_f(m.get('app_cpu'), 2)} · {_f(m.get('db_cpu'), 2)} | {note} |")
+    lines.append(f"# 판정(Q/A 31): rule = {d['rule']} · best = {d.get('best')}")
+    if d["rule"] == "incomplete":
+        lines.append(f"  판정하지 않음 — 빠진 방식 {len(d.get('missing', []))}개 · 계단 미완 · 무효 {d.get('not_ok', [])}")
+    else:
+        if d.get("multiples"):
+            for n, mm in d["multiples"].items():
+                lines.append(f"  자원 배수 {n}: {mm['text']}")
+        if d.get("d_est_cores") is not None:
+            lines.append(f"  D 추정 필요 코어 최소 {d['d_est_cores']:g}(추정 · c(T) {d.get('c_t')}) · 동률 {d['tied']} · 가장 단순 {d['simplest']}"
+                         + ("" if d.get("best") else " → 동률 규칙으로 하나로 줄지 않음 — 사람이 정함"))
+        for n, why in d["rejected"].items():
+            lines.append(f"  제외 {n}: {why}")
+        if d.get("note"):
+            lines.append(f"  {d['note']}")
+    return lines
 
 
 def sse_table(root):
@@ -642,7 +745,11 @@ def main(argv):
         return 0
     if a[:1] == ["--campaign"] and len(a) == 2:
         out = campaign(a[1])
-        print(json.dumps(out, ensure_ascii=False, indent=1))
+        if out["stage"] == "resource":
+            print("\n".join(table_text(out)))
+            print(f"(전체 = {Path(a[1]) / 'campaign19.json'})")
+        else:
+            print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
     if a[:1] == ["--next"] and len(a) == 4:
         print(next_action(a[1], int(a[2]), a[3]))

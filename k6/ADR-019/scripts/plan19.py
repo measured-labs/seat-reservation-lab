@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""ADR-019 2단계 측정 계획의 단일 출처(측정 명세 docs/plans/2026-11-22/adr-019-measurement · 하네스 설계 harness-design.md §4(재합의 3) · 계약 k6/ADR-019/INTERFACE.md).
-셀 17방식(Q/A 14) · 단계(자원 계단 resource — 주 결과 · SSE sse · T 찾기 tfind — dry-run 도구) · 앱 CPU 계단 · 목표 부하 T + W · 회차 순서 · 회차 렌더(앱 손잡이 · 자원 · k6 환경) ·
-기대 설정(configprops · 앱 CPU 대조) · 시간 예산. run19.sh · campaign19.sh · summarize19.py · stale19.py · sse19.py · selftest19.py가 이 파일을 읽는다.
+"""ADR-019 2단계 측정 계획의 단일 출처(측정 명세 docs/plans/2026-11-22/adr-019-measurement · 하네스 설계 harness-design.md §4(재합의 3) · 재합의 4(Q/A 30 · 31) · 계약 k6/ADR-019/INTERFACE.md).
+셀 17방식(Q/A 14) · 단계(자원 계단 resource — 주 결과 · SSE sse · T 찾기 tfind — dry-run 도구) · 앱 CPU 계단 · 직접 재는 목표 부하 T + W · 필요 부하 D(추정용) ·
+네트워크에 막힌 셀(identity · T × 응답 크기 > 1Gbps — 최대 계단만) · 회차 순서 · 회차 렌더(앱 손잡이 · 자원 · k6 환경) · 기대 설정(configprops · 앱 CPU 대조) · 시간 예산. run19.sh · campaign19.sh · summarize19.py · stale19.py · sse19.py · selftest19.py가 이 파일을 읽는다.
 
     plan19.py --cells                                                 → 셀 17개 표(JSON)
     plan19.py --ladder                                                → 앱 CPU 계단(공백으로 나눈 한 줄 — 오름차순 · 마지막 = 최대 계단)
+    plan19.py --net-bound <셀>                                        → exit 0 + 사유 한 줄 = 네트워크에 막힘(최대 계단만 잰다) · exit 1 = 아님
     plan19.py --order <resource|sse>                                  → "순번 회차 셀" 줄(campaign19.sh order.txt — 자원 계단의 앱 CPU는 캠페인이 계단을 오르며 정한다)
     plan19.py --render --stage <resource|sse|tfind> --cell <셀> --rep k [--cpus c] [--over '<json>']   → 회차 계획 JSON(plan.json)
     plan19.py --expected-config <셀> [--cpus c]                       → 기대 설정 JSON(configprops 접두어 → 키 → 값 · 앱 CPU)
@@ -47,7 +48,7 @@ SSE_BASE = "event-bytes-gzip"          # SSE 셀 = event + bytes-gzip 하나(설
 STAGES = ("resource", "sse", "tfind")  # resource = 자원 계단(주 결과) · sse = SSE 연결 계단 · tfind = T 찾기(dry-run 도구 — 캠페인 단계 아님 · --smoke만)
 CAMPAIGN_STAGES = ("resource", "sse")
 REPS = 3
-TFIND_CELL = "none-gzip"               # Q/A 25 — T는 캐시 없음(none-gzip)이 최대 계단에서 겨우 버티는 조회 도착률
+TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T)
 
 # ---- 공통 조건(M2 — 모든 셀 같다 · 셀 사이에 다른 것은 방식과 앱 CPU 수뿐) ---------------------------------------------------------------
 SCHEDULE = 1
@@ -71,11 +72,14 @@ CPU_STEPS = [1, 2, 4, 8, 10]           # 잠정 — dry-run 뒤 고정. 앱 CPU 
 HOST_THREADS = 16                      # .164 하드웨어 스레드(명세 Q/A 24)
 HOST_RESERVE = 1                       # 앱 · DB · Redis 밖에 남기는 몫(도커 · OS · 표본기)
 CPU_MAX_ALLOWED = HOST_THREADS - int(RES["DB_CPUS"]) - int(RES["REDIS_CPUS"]) - HOST_RESERVE   # = 10 — DB 4코어 · Redis와 나눠 쓰는 한도
-T_RATE = 100                           # 잠정 — tfind 결과로 고정. 목표 조회 도착률 T(/s · 모든 resource 회차 같음)
+T_RATE = 500                           # Q/A 30 — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
+D_RATE = 40_000                        # Q/A 30 — 필요 부하 D(/s · README 전제 20만 명 ÷ 5초). 직접 재지 않는다 — D 추정 필요 코어 = c(T) × D ÷ T(선형 추정)
 W_RATE = 10                            # 잠정 — 고르는 사용자 도착률(/s · 모든 회차 같음)
 RES_S = 120                            # 잠정 — resource 회차 부하 길이(초)
 RES_WARM_S = 10                        # 잠정 — resource 회차 앞 몇 초는 판정 표본에서 뺀다
-IDENTITY_NET_RATE = 170                # 1Gbps ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인) — T가 넘으면 identity 셀은 '네트워크에 막힘'으로 적는다(Q/A 25)
+IDENTITY_NET_RATE = 170                # 1Gbps(125MB/s) ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인 · .164 스모크 본문 701,7xx바이트) —
+                                       # T가 넘으면(T × 응답 크기 > 1Gbps) identity 셀은 '네트워크에 막힘': 최대 계단만 재고 계단을 오르지 않는다 · D 추정 · 후보 제외(Q/A 31)
+IDENTITY_BODY_MB = 0.7                 # 사유 문구용(비압축 본문 크기 — 판정은 IDENTITY_NET_RATE 하나로)
 
 # ---- T 찾기(dry-run 도구 — Q/A 25 · 앞의 벽 찾기 도구) ---------------------------------------------------------------------------------
 TFIND_STEPS = [25, 50, 75, 100, 150, 200, 300]   # 잠정 — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
@@ -86,10 +90,10 @@ STEP_WARM_S = 10                       # 잠정 — 계단 앞 몇 초는 판정
 MAP_P99_LIMIT_MS = 500.0               # 잠정 — 조회 p99 상한
 HOLD_P99_LIMIT_MS = 100.0              # 잠정 — 선점 p99 상한(자원 계단 회차에는 같은 회차 안 베이스라인이 없어 절대 상한으로 — T 찾기도 같은 값)
 ERR_RATE_MAX = 0.01                    # 잠정 — (5xx + 연결 실패 + 보내지 못한 반복) ÷ 계획 요청 상한
-# Q/A 26 판정 규칙
+# Q/A 31 판정 규칙(Q/A 26을 바꿈 — 'D 추정 필요 코어가 가장 적은 방식'. 캐시 없음도 같은 후보 — '캐시 없음이 통과하면 캐시 불필요'는 없앴다)
 DECIDE_FALSE_HOLD_PP = 2.0             # 잠정 — 헛선점 비율이 같은 전송 형태의 none 대비 +X%p 안(최대 계단에서 — 모든 방식이 잰 같은 자원)
-MODE_RANK = {"none": 0, "ttl": 1, "event": 2, "redis": 3}   # 동률이면 더 단순한 쪽(Q/A 26)
-FORM_RANK = {"bytes": 0, "objects": 1}                     # bytes와 objects 동률이면 objects 아님(Q/A 26) — none은 objects 형태로 적혀 있어도 0
+MODE_RANK = {"none": 0, "ttl": 1, "event": 2, "redis": 3}   # 동률이면 더 단순한 쪽(Q/A 31 — Q/A 26과 같은 순서)
+FORM_RANK = {"bytes": 0, "objects": 1}                     # bytes와 objects 동률이면 objects 아님 — none은 objects 형태로 적혀 있어도 0
 
 # ---- 표본 · SSE · 예열 -----------------------------------------------------------------------------------------------------------
 THINK_S = (0.0, 2.0)                   # Q/A 5 — 생각 시간 ~ U[0, 2]초(시드로 결정적)
@@ -133,6 +137,25 @@ def values():
 
 def cpu_max():
     return CPU_STEPS[-1]
+
+
+def net_bound(cell, rate=None):
+    """네트워크에 막힌 셀인가(Q/A 31): 압축 없는(identity) 셀이고 조회 도착률(기본 T) > IDENTITY_NET_RATE(= 1Gbps ÷ 비압축 맵) — 최대 계단만 잰다."""
+    c = CELL.get(cell)
+    r = T_RATE if rate is None else rate
+    return bool(c and c["transfer"] == "identity" and r > IDENTITY_NET_RATE)
+
+
+def net_bound_reason(rate=None):
+    r = T_RATE if rate is None else rate
+    return (f"네트워크에 막힘 — 압축 없는 응답: T {r:g}/s × 약 {IDENTITY_BODY_MB:g}MB ≈ {r * IDENTITY_BODY_MB:g}MB/s > 1Gbps(125MB/s · 한도 약 {IDENTITY_NET_RATE}/s) "
+            f"· 최대 계단만 잼(계단 오르기 안 함) · D 추정 · 후보 제외")
+
+
+def ladder_of(cell, ladder=None):
+    """그 셀이 오르는 앱 CPU 계단 — 네트워크에 막힌 셀은 최대 계단 하나(Q/A 31) · 그 밖은 전체 계단."""
+    ladder = list(ladder or CPU_STEPS)
+    return ladder[-1:] if net_bound(cell) else ladder
 
 
 def sse_cell(n):
@@ -356,7 +379,7 @@ def render(stage, cell, rep, cpus=None, over=None):
         "sample_every": sample_every, "decode": {"samples": int(over.get("decodeSamples", DECODE_SAMPLES)) if stage == "resource" else 0, "repeat": DECODE_REPEAT},
         "judge": {"map_p99_limit_ms": MAP_P99_LIMIT_MS, "hold_p99_limit_ms": HOLD_P99_LIMIT_MS, "err_rate_max": ERR_RATE_MAX,
                   "sample_missing_max": SAMPLE_MISSING_MAX, "stale_ahead_tol_ms": STALE_AHEAD_TOL_MS, "pc_mem_run_min_kb": PC_MEM_RUN_MIN_KB,
-                  "identity_net_rate": IDENTITY_NET_RATE},
+                  "identity_net_rate": IDENTITY_NET_RATE, "t_rate": T_RATE, "d_rate": D_RATE},
         "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S,
         "k6": {"script": "k6/ADR-019/scenarios/map19.js", "env": k6env, "est_s": round(est)},
         "order": {"seq": next((q for q, rr, cc in order(stage) if (rr, cc) == (rep, cell)), None) if stage in CAMPAIGN_STAGES else None},
@@ -368,8 +391,13 @@ def budget():
     """단계별 회차 수 · 예상 시간(재측정 · 스모크 제외) · 문제 목록. 자원 계단은 계단을 오르는 수가 결과에 달려 최소(모든 방식이 첫 계단에서 통과 → 첫 + 최대) ·
     최대(모든 계단을 다 잼)로 적는다."""
     problems, out = [], {}
-    slots = len(order("resource"))
-    lo, hi = slots * min(2, len(CPU_STEPS)), slots * len(CPU_STEPS)
+    rows = order("resource")
+    slots = len(rows)
+    nb = [c["name"] for c in CELLS if net_bound(c["name"])]
+    nb_slots = sum(1 for _, _, c in rows if c in nb)
+    # 자리마다: 네트워크에 막힌 셀 = 최대 계단 1회 · 그 밖 = 최소 2(첫 계단 통과 + 최대) ~ 최대 계단 수
+    lo = nb_slots + (slots - nb_slots) * min(2, len(CPU_STEPS))
+    hi = nb_slots + (slots - nb_slots) * len(CPU_STEPS)
     try:
         one = render("resource", CELLS[0]["name"], 1, cpus=CPU_STEPS[0])["est_s"]
         est = sum(render("sse", c, r)["est_s"] for _, r, c in order("sse"))
@@ -377,7 +405,8 @@ def budget():
     except (SystemExit, IndexError, TypeError, ValueError) as e:
         one = est = t = 0
         problems.append(f"회차 렌더 실패: {e}")
-    out["resource"] = {"slots": slots, "runs_min": lo, "runs_max": hi, "est_hours_min": round(lo * one / 3600, 2), "est_hours_max": round(hi * one / 3600, 2)}
+    out["resource"] = {"slots": slots, "runs_min": lo, "runs_max": hi, "est_hours_min": round(lo * one / 3600, 2), "est_hours_max": round(hi * one / 3600, 2),
+                       "net_bound_cells": nb, "net_bound_slots": nb_slots, "t_rate": T_RATE, "d_rate": D_RATE}
     out["sse"] = {"runs": len(order("sse")), "est_hours": round(est / 3600, 2)}
     out["tfind"] = {"runs": 1, "est_hours": round(t / 3600, 2), "note": "dry-run 도구(캠페인 밖)"}
     if len(CELLS) != 17 or len({c["name"] for c in CELLS}) != 17:
@@ -388,6 +417,10 @@ def budget():
         problems.append(f"최대 계단 {CPU_STEPS[-1]} > 허용 {CPU_MAX_ALLOWED}(.164 {HOST_THREADS}스레드 − DB {RES['DB_CPUS']} − Redis {RES['REDIS_CPUS']} − 여유 {HOST_RESERVE})")
     if not T_RATE > 0 or not W_RATE > 0:
         problems.append("목표 부하 T · W는 양수")
+    elif not D_RATE >= T_RATE:
+        problems.append(f"필요 부하 D {D_RATE} < 직접 재는 T {T_RATE}")
+    if net_bound(TFIND_CELL) or any(net_bound(c["name"]) for c in CELLS if c["transfer"] != "identity"):
+        problems.append("압축(gzip) 셀이 네트워크에 막힘으로 판정됨")
     if not RES_S + GRACE_S < HOLD_TTL_S - 30:
         problems.append(f"자원 계단 부하 {RES_S}초 ≥ 홀드 TTL − 30초(가정 2)")
     tf_load = STEP_S * len(TFIND_STEPS)
@@ -418,6 +451,11 @@ def main(argv):
     if a[:1] == ["--ladder"]:
         print(" ".join(str(x) for x in CPU_STEPS))
         return 0
+    if a[:1] == ["--net-bound"] and len(a) == 2:
+        if net_bound(a[1]):
+            print(net_bound_reason())
+            return 0
+        return 1
     if a[:1] == ["--order"] and len(a) == 2:
         print("\n".join(f"{s} {r} {c}" for s, r, c in order(a[1])))
         return 0
@@ -449,7 +487,10 @@ def main(argv):
         else:
             r = b["stages"]["resource"]
             print(f"resource: 자리 {r['slots']}(17방식 × {REPS}회) · 회차 {r['runs_min']}~{r['runs_max']}(앱 CPU 계단 {CPU_STEPS} — 통과하면 위를 건너뜀 · 최대 계단은 모두) · "
-                  f"예상 {r['est_hours_min']}~{r['est_hours_max']}시간")
+                  f"예상 {r['est_hours_min']}~{r['est_hours_max']}시간 · T {T_RATE}/s · D {D_RATE}/s(D 추정 필요 코어 = c(T) × D ÷ T — 선형 추정)")
+            if r["net_bound_cells"]:
+                print(f"  네트워크에 막힘(최대 계단 {cpu_max()}만 · 계단 오르기 안 함): {len(r['net_bound_cells'])}방식 × {REPS}회 = 자리 {r['net_bound_slots']} — "
+                      f"{' · '.join(r['net_bound_cells'])} · {net_bound_reason()}")
             print(f"sse: 회차 {b['stages']['sse']['runs']} · 예상 {b['stages']['sse']['est_hours']}시간")
             print(f"tfind(dry-run 도구): 1벌 예상 {b['stages']['tfind']['est_hours']}시간")
             print(f"캠페인 합 {b['est_hours_min']}~{b['est_hours_max']}시간(재측정 · 스모크 · tfind 제외 · 상한 없음 — Q/A 17) · FIXED={b['fixed']}")

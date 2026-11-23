@@ -3,10 +3,11 @@
 
     python3 k6/ADR-019/scripts/selftest19.py   → 시험마다 한 줄 · 끝 줄 "selftest19: 통과 n / n" · 실패가 있으면 exit 1
 
-덮는 것: plan19(셀 17 · 기대 설정 · 응답 압축 행동 대조 · 설정 대조 · 앱 CPU 실효 대조 · 순서 · 렌더 · 계단 오르기 · 시간 예산) ·
+덮는 것: plan19(셀 17 · 기대 설정 · 응답 압축 행동 대조 · 설정 대조 · 앱 CPU 실효 대조 · 순서 · 렌더 · 계단 오르기 · 네트워크에 막힌 셀 · 시간 예산) ·
 계단 판정(T 찾기 — 도착률 계단 → T 후보 · resource 회차 판정) · 연결 실패의 환경 판정 · 헛선점 비율 · 화면 나이(표본 + 쓰기 기록 → 좌석 단위 늦음) ·
 전파 지연(합쳐짐 · 놓침) · 해제 · 파싱 집계 · 무효 분류(summarize19 · campaign19.sh 같은 규칙) · 회차 요약 통합(정상 · 기준 어김 = 결과 · 결함 · 무효) ·
-자원 계단 캠페인(다음 계단 · 재측정 · stuck · 건너뜀 · 3회 필요 자원 규칙 · 최대 계단 표 · Q/A 26 판정 — 캐시 불필요 · 동률 규칙 · 불가 · 판정 보류)."""
+자원 계단 캠페인(다음 계단 · 재측정 · stuck · 건너뜀 · 네트워크에 막힘 · 3회 필요 자원 규칙 · 최대 계단 표 · c(T) · D 추정 필요 코어 ·
+Q/A 31 판정 — 최소 D 추정 코어 · 헛선점 상한 · 동률 규칙 · 최대 계단 실패 제외 · 자원 배수(캐시 없음 불가 포함) · 불가 · 판정 보류)."""
 import copy
 import gzip
 import json
@@ -216,19 +217,48 @@ def budget():
     b = plan19.budget()
     eq(b["problems"], [])
     r = b["stages"]["resource"]
-    eq((r["slots"], r["runs_min"], r["runs_max"]), (51, 51 * 2, 51 * len(plan19.CPU_STEPS)))
+    # T 500 > 170 → identity 6방식(none-identity + bytes-identity 5) × 3회 = 18자리는 최대 계단 1회 · 나머지 33자리는 2(첫 계단 통과 + 최대) ~ 5(계단 전부)
+    eq((plan19.T_RATE, plan19.D_RATE), (500, 40_000), "Q/A 30")
+    eq((r["slots"], r["net_bound_slots"], r["runs_min"], r["runs_max"]), (51, 18, 18 + 33 * 2, 18 + 33 * 5))   # 84 · 183
+    eq(r["net_bound_cells"], ["none-identity", "ttl1-bytes-identity", "ttl5-bytes-identity", "redis1-bytes-identity", "redis5-bytes-identity", "event-bytes-identity"])
     one = plan19.render("resource", "none-gzip", 1, cpus=1)["est_s"]
-    near(r["est_hours_max"], round(51 * len(plan19.CPU_STEPS) * one / 3600, 2))
+    near(r["est_hours_max"], round(183 * one / 3600, 2))
+    near(r["est_hours_min"], round(84 * one / 3600, 2))
     eq(b["stages"]["sse"]["runs"], 3)
     eq(plan19.CPU_MAX_ALLOWED, 10, ".164 16스레드 − DB 4 − Redis 1 − 여유 1")
     for name, val, want in (("CPU_STEPS", [1, 2, 4, 8, 12], "최대 계단 12 > 허용 10"), ("CPU_STEPS", [2, 1, 10], "오름차순"),
-                            ("RES_S", 270, "자원 계단 부하"), ("TFIND_STEPS", [10, 20, 30, 40, 50, 60, 70, 80, 90], "T 찾기 부하"), ("T_RATE", 0, "양수")):
+                            ("RES_S", 270, "자원 계단 부하"), ("TFIND_STEPS", [10, 20, 30, 40, 50, 60, 70, 80, 90], "T 찾기 부하"), ("T_RATE", 0, "양수"),
+                            ("D_RATE", 400, "필요 부하 D")):
         old = getattr(plan19, name)
         try:
             setattr(plan19, name, val)
             assert any(want in p for p in plan19.budget()["problems"]), (name, val, plan19.budget()["problems"])
         finally:
             setattr(plan19, name, old)
+
+
+@test
+def net_bound_cells():
+    eq(plan19.IDENTITY_NET_RATE, 170)
+    eq([c["name"] for c in plan19.CELLS if plan19.net_bound(c["name"])],
+       ["none-identity", "ttl1-bytes-identity", "ttl5-bytes-identity", "redis1-bytes-identity", "redis5-bytes-identity", "event-bytes-identity"], "T 500 × 0.7MB ≈ 350MB/s > 125MB/s")
+    eq((plan19.net_bound("none-gzip"), plan19.net_bound("ttl1-objects"), plan19.net_bound("sse500"), plan19.net_bound("bogus")), (False, False, False, False))
+    eq((plan19.net_bound("none-identity", 170), plan19.net_bound("none-identity", 171)), (False, True), "경계: 한도 초과만 막힘")
+    eq(plan19.ladder_of("none-identity"), [10])
+    eq(plan19.ladder_of("none-gzip"), [1, 2, 4, 8, 10])
+    eq(plan19.ladder_of("none-identity", [2, 6]), [6])
+    assert "350MB/s" in plan19.net_bound_reason() and "1Gbps" in plan19.net_bound_reason(), plan19.net_bound_reason()
+    old = plan19.T_RATE
+    try:
+        plan19.T_RATE = 150                                     # T가 한도 안이면 identity 셀도 계단을 오른다
+        eq(plan19.ladder_of("none-identity"), [1, 2, 4, 8, 10])
+        eq(plan19.budget()["stages"]["resource"]["runs_max"], 51 * 5)
+    finally:
+        plan19.T_RATE = old
+    r = subprocess.run([sys.executable, str(HERE / "plan19.py"), "--net-bound", "event-bytes-identity"], capture_output=True, text=True)
+    eq(r.returncode, 0)
+    assert "네트워크에 막힘" in r.stdout, r.stdout
+    eq(subprocess.run([sys.executable, str(HERE / "plan19.py"), "--net-bound", "event-bytes-gzip"], capture_output=True, text=True).returncode, 1)
 
 
 # ---- 계단 판정 · 환경 --------------------------------------------------------------------------------------------------------------
@@ -610,6 +640,13 @@ def next_action_retry_rules():
         eq(nx(), "done skipped:4,8", "2에서 통과 · 최대 계단은 어김(단조 아님 — 표에서 표지)")
         put(tmp, "none-gzip", 1, 2, ["defect:consistency"])
         eq(summarize19.next_action(tmp, 2, "none-gzip"), "done defect:1")
+        nb = lambda: summarize19.next_action(tmp, 1, "ttl1-bytes-identity")  # noqa: E731
+        eq(nb(), "run 10 1", "네트워크에 막힌 셀은 첫 계단부터가 아니라 최대 계단만")
+        put(tmp, "ttl1-bytes-identity", 10, 1, ["invalid:k6-conn-error"])
+        eq(nb(), "run 10 2", "최대 계단 무효 → 같은 계단 재측정")
+        shutil.rmtree(Path(tmp) / "ttl1-bytes-identity")
+        put(tmp, "ttl1-bytes-identity", 10, 1, ["ok"], passed=False)
+        eq(nb(), "done net_bound:1,2,4,8", "어겨도 계단을 오르지 않음 — 재지 않은 계단은 net_bound로 남김")
 
 
 @test
@@ -618,6 +655,9 @@ def needed_rule():
     eq(summarize19.needed_rule([4, 4, 4]), {"needed": 4, "needed_median": 4, "agree": True})
     eq(summarize19.needed_rule([4, None, 4]), {"needed": None, "needed_median": 4, "agree": False}, "한 회차라도 최대 계단에서 못 지키면 불가")
     eq(summarize19.needed_rule([None, None, 4]), {"needed": None, "needed_median": None, "agree": False})
+
+
+L5 = [1, 2, 4, 8, 10]
 
 
 @test
@@ -645,47 +685,103 @@ def resource_table_climbs():
         eq("note" in n["per_c"]["1"], False)
         eq((n["at_max"]["measured"], n["at_max"]["pass"], n["at_max"]["view_p99"], n["at_max"]["view_p99_range"]), (3, 3, 100.0, [100.0, 300.0]))
         eq(n["rate"], 100.0)
+        eq((n["c_t"], n["d_est_cores"], n["ct_status"], n["network_bound"]), (10, 4000.0, "ok", False))   # 10 × 40000 ÷ 100(잰 부하)
+        assert "100/s ≠ 계획 T 500/s" in n["rate_note"], n["rate_note"]
+        assert n["est_note"].startswith("추정"), n["est_note"]
         o = t["ttl1-objects"]
         eq((o["state"], o["nonmonotonic_reps"], o["needed_by_rep"]), ("incomplete", [1], [1, None, None]))
+        eq((o["c_t"], o["d_est_cores"], o["ct_status_text"], o["rep_done"]), (None, None, "계단 미완", [True, False, False]))
+        eq(n["rep_done"], [True, True, True])
+        line = next(x for x in summarize19.table_text({"table": t, "ladder": L5, "decision": summarize19.decide_resource(t)}) if x.startswith("| ttl1-objects |"))
+        assert line.startswith("| ttl1-objects | incomplete | 1,미완,미완 | 계단 미완 | - |"), line
         d = summarize19.decide_resource(t)
         eq((d["rule"], d["best"]), ("incomplete", None))
         eq(len(d["missing"]), 15)
 
 
-def table_of(**needed_fh):
-    """방식 → (needed, 최대 계단 헛선점) — 주지 않은 방식은 (None, 0.30)."""
+@test
+def cell_estimate_rules():
+    ce = summarize19.cell_estimate
+    eq((ce("ok", 4, 500.0, False)["c_t"], ce("ok", 4, 500.0, False)["d_est_cores"]), (4, 320.0))      # 4 × 40000 ÷ 500
+    eq(ce("ok", 10, None, False)["d_est_cores"], 800.0, "잰 부하 없음 → 계획 T")
+    eq((ce("ok", None, 500.0, False)["c_t"], ce("ok", None, 500.0, False)["d_est_cores"], ce("ok", None, 500.0, False)["ct_status_text"]),
+       (None, None, "최대 계단 실패 — D 추정 불가"))
+    eq((ce("incomplete", None, 50.0, False)["ct_status_text"], ce("stuck", 4, 500.0, False)["d_est_cores"]), ("계단 미완", None))
+    x = ce("ok", 10, 500.0, True)
+    eq((x["c_t"], x["d_est_cores"], x["ct_status_text"]), (None, None, "네트워크에 막힘"), "최대 계단을 통과해도 네트워크에 막힌 셀은 D 추정 없음")
+
+
+def table_of(rate=500.0, **needed_fh):
+    """방식 → (needed, 최대 계단 헛선점) — 주지 않은 방식은 (None, 0.30)(= 최대 계단 실패). 네트워크에 막힘은 plan19 규칙 그대로."""
     t = {}
     for c in plan19.CELLS:
         nd, fh = needed_fh.get(c["name"].replace("-", "_"), (None, 0.30))
-        t[c["name"]] = {"state": "ok", "needed": nd, "at_max": {"false_hold": fh}}
+        nb = plan19.net_bound(c["name"])
+        t[c["name"]] = {"state": "ok", "needed": nd, "rate": rate, "network_bound": nb, "at_max": {"false_hold": fh},
+                        **summarize19.cell_estimate("ok", nd, rate, nb)}
     return t
 
 
 @test
 def decide_resource_rules():
-    d = summarize19.decide_resource(table_of(none_identity=(8, 0.30), ttl1_bytes_gzip=(1, 0.30)))
-    eq((d["rule"], d["best"], d["none_cells"]), ("1-none", "none", {"none-identity": 8}), "캐시 없음이 최대 계단 안에서 버팀 → 캐시 불필요")
-    d = summarize19.decide_resource(table_of())
-    eq((d["rule"], d["best"]), ("3-impossible", None))
-    t = table_of(event_bytes_gzip=(2, 0.34),        # +4%p → 탈락
+    dr = summarize19.decide_resource
+    # 캐시 없음이 버텨도(8코어) 'D 추정 필요 코어'가 더 적은 방식을 고른다 — Q/A 26 ①(캐시 불필요)은 없앴다
+    d = dr(table_of(none_gzip=(8, 0.30), ttl1_bytes_gzip=(1, 0.30)))
+    eq((d["rule"], d["best"], d["d_est_cores"], d["c_t"]), ("least-d-cores", "ttl1-bytes-gzip", 80.0, 1))   # 1 × 40000 ÷ 500
+    eq((d["multiple"]["ref"], d["multiple"]["value"]), ("none-gzip", 8.0), "자원 배수 = 640 ÷ 80")
+    assert "추정" in d["multiple"]["text"], d["multiple"]["text"]
+    # 캐시 없음만 D 추정이 됨 → 캐시 없음 · 배수 1
+    d = dr(table_of(none_gzip=(10, 0.30)))
+    eq((d["best"], d["d_est_cores"], d["multiple"]["value"]), ("none-gzip", 800.0, 1.0))
+    eq(d["rejected"]["ttl1-objects"], "max-step-fail(최대 계단 실패 — D 추정 불가)")
+    eq(d["rejected"]["none-identity"], "network-bound(네트워크에 막힘 — 최대 계단만 잼)")
+    # 캐시 없음이 최대 계단에서도 못 버팀 → 배수 '캐시 없음 불가'
+    d = dr(table_of(ttl1_bytes_gzip=(2, 0.30)))
+    eq((d["best"], d["multiple"]["value"]), ("ttl1-bytes-gzip", None))
+    assert d["multiple"]["text"].startswith("캐시 없음 불가"), d["multiple"]["text"]
+    # 아무것도 D 추정이 안 됨 · 네트워크에 막힌 셀은 최대 계단을 통과해도 후보 아님
+    eq((dr(table_of())["rule"], dr(table_of())["best"]), ("impossible", None))
+    eq(dr(table_of(none_identity=(1, 0.30), ttl1_bytes_identity=(1, 0.30)))["rule"], "impossible")
+    # 헛선점 상한 · 판정 불가 · 동률 → 더 단순
+    t = table_of(none_gzip=(10, 0.30),
+                 event_bytes_gzip=(2, 0.34),        # +4%p → 탈락(D 추정은 가장 작지만)
                  ttl1_bytes_gzip=(4, 0.31),         # 후보
                  ttl1_objects=(4, 0.30),            # 후보 · 같은 ttl이면 objects 아님
                  redis1_bytes_gzip=(4, 0.30),       # 후보 · redis는 ttl보다 덜 단순
-                 ttl5_bytes_identity=(4, 0.305),    # none-identity 대비 후보 · ttl1-bytes-gzip과 같은 순위
+                 ttl5_bytes_identity=(1, 0.30),     # 네트워크에 막힘 → 제외
                  event_objects=(8, None))           # 값 없음
-    d = summarize19.decide_resource(t)
-    eq(d["rejected"], {"event-bytes-gzip": "false-hold", "event-objects": "판정 불가(최대 계단 헛선점 값 없음)"})
-    eq((d["rule"], d["needed"], d["tied"]), ("2-least-resource", 4, ["redis1-bytes-gzip", "ttl1-bytes-gzip", "ttl1-objects", "ttl5-bytes-identity"]))
-    eq((d["simplest"], d["best"]), (["ttl1-bytes-gzip", "ttl5-bytes-identity"], None), "규칙으로 하나로 줄지 않으면 사람이 정함")
-    t["ttl5-bytes-identity"]["needed"] = 8
-    eq(summarize19.decide_resource(t)["best"], "ttl1-bytes-gzip")
-    eq(summarize19.decide_resource(table_of(event_objects=(2, 0.30), event_bytes_gzip=(2, 0.30)))["best"], "event-bytes-gzip", "bytes와 objects 동률 → objects 아님")
-    eq(summarize19.decide_resource(table_of(ttl1_objects=(2, 0.30), event_bytes_gzip=(2, 0.30)))["best"], "ttl1-objects", "방식 순서가 형태보다 앞")
-    eq(summarize19.decide_resource(table_of(redis1_objects=(2, 0.30), ttl5_bytes_gzip=(4, 0.30)))["best"], "redis1-objects", "필요 자원이 먼저")
-    eq(summarize19.decide_resource(table_of(ttl1_bytes_gzip=(2, 0.40)))["rule"], "2-no-candidate")
+    d = dr(t)
+    eq({k: v for k, v in d["rejected"].items() if not v.startswith(("max-step-fail", "network-bound"))},
+       {"event-bytes-gzip": "false-hold", "event-objects": "판정 불가(최대 계단 헛선점 값 없음)"})
+    eq(d["rejected"]["ttl5-bytes-identity"], "network-bound(네트워크에 막힘 — 최대 계단만 잼)")
+    eq((d["rule"], d["d_est_cores"], d["tied"], d["simplest"], d["best"]),
+       ("least-d-cores", 320.0, ["redis1-bytes-gzip", "ttl1-bytes-gzip", "ttl1-objects"], ["ttl1-bytes-gzip"], "ttl1-bytes-gzip"))
+    eq(d["multiple"]["value"], 2.5, "800 ÷ 320")
+    # 같은 순위 둘 → 사람이 정함(배수는 둘 다 적음)
+    d = dr(table_of(none_gzip=(8, 0.30), ttl1_bytes_gzip=(2, 0.30), ttl5_bytes_gzip=(2, 0.30)))
+    eq((d["best"], d["simplest"], d["multiple"], sorted(d["multiples"])), (None, ["ttl1-bytes-gzip", "ttl5-bytes-gzip"], None, ["ttl1-bytes-gzip", "ttl5-bytes-gzip"]))
+    eq(d["multiples"]["ttl5-bytes-gzip"]["value"], 4.0)
+    eq(dr(table_of(event_objects=(2, 0.30), event_bytes_gzip=(2, 0.30)))["best"], "event-bytes-gzip", "bytes와 objects 동률 → objects 아님")
+    eq(dr(table_of(ttl1_objects=(2, 0.30), event_bytes_gzip=(2, 0.30)))["best"], "ttl1-objects", "방식 순서가 형태보다 앞")
+    eq(dr(table_of(redis1_objects=(2, 0.30), ttl5_bytes_gzip=(4, 0.30)))["best"], "redis1-objects", "D 추정 코어가 먼저")
+    eq(dr(table_of(none_gzip=(2, 0.30), ttl1_bytes_gzip=(2, 0.30)))["best"], "none-gzip", "캐시 없음과 동률 → 캐시 없음(더 단순)")
+    d = dr(table_of(none_gzip=(10, 0.30), ttl1_bytes_gzip=(2, 0.40)))
+    eq((d["rule"], d["best"]), ("least-d-cores", "none-gzip"), "헛선점 탈락 → 다음으로 적은 쪽")
+    t = table_of(none_gzip=(10, 0.20), ttl1_bytes_gzip=(2, 0.40))
+    t["none-gzip"]["at_max"]["false_hold"] = 0.20
+    t["none-gzip"]["needed"], t["none-gzip"]["c_t"], t["none-gzip"]["d_est_cores"] = None, None, None
+    eq(dr(t)["rule"], "no-candidate", "D 추정이 되는 방식이 모두 헛선점 상한 밖")
     t = table_of()
     t["ttl1-objects"]["state"] = "stuck"
-    eq(summarize19.decide_resource(t)["not_ok"], ["ttl1-objects"])
+    eq(dr(t)["not_ok"], ["ttl1-objects"])
+    # T가 한도 안이면(가정) identity 셀도 후보 — 헛선점 · 배수 기준은 같은 전송 형태 none-identity
+    old = plan19.T_RATE
+    try:
+        plan19.T_RATE = 150
+        d = dr(table_of(rate=150.0, none_identity=(6, 0.30), ttl1_bytes_identity=(1, 0.30), none_gzip=(8, 0.30)))
+        eq((d["best"], d["multiple"]["ref"], d["multiple"]["value"]), ("ttl1-bytes-identity", "none-identity", 6.0))
+    finally:
+        plan19.T_RATE = old
 
 
 @test
@@ -701,10 +797,23 @@ def campaign_resource_and_tfind_cli():
                         put(root, c["name"], x, r, ["ok"], passed=False)
         (root / "plan.json").write_text(json.dumps({"stage": "resource"}))
         out = summarize19.campaign(root)
-        eq((out["decision"]["rule"], out["decision"]["none_cells"]), ("1-none", {"none-gzip": 1, "none-identity": 10}))
-        eq(out["table"]["none-gzip"]["per_c"]["4"]["skipped_reps"], [1, 2, 3])
-        eq(out["table"]["ttl1-objects"]["needed"], 10)
-        eq(json.loads((root / "campaign19.json").read_text())["decision"]["best"], "none")
+        t = out["table"]
+        eq((out["decision"]["rule"], out["decision"]["best"], out["decision"]["d_est_cores"], out["decision"]["multiple"]["value"]),
+           ("least-d-cores", "none-gzip", 80.0, 1.0))                                                    # 1 × 40000 ÷ 500(rate 없음 → 계획 T)
+        eq(t["none-gzip"]["per_c"]["4"]["skipped_reps"], [1, 2, 3])
+        eq((t["ttl1-objects"]["needed"], t["ttl1-objects"]["c_t"], t["ttl1-objects"]["d_est_cores"]), (10, 10, 800.0))
+        ni = t["none-identity"]
+        eq((ni["state"], ni["needed"], ni["c_t"], ni["d_est_cores"], ni["network_bound"], ni["per_c"]["1"]["measured"], ni["per_c"]["1"]["note"]),
+           ("ok", 10, None, None, True, 0, summarize19.NET_NOTE), "c1 결과 폴더가 있어도 네트워크에 막힌 셀은 최대 계단만 본다")
+        assert ni["verdict"].startswith("네트워크에 막힘"), ni["verdict"]
+        eq(summarize19.next_action(root, 1, "none-identity"), "done net_bound:1,2,4,8")
+        eq(json.loads((root / "campaign19.json").read_text())["decision"]["best"], "none-gzip")
+        txt = "\n".join(summarize19.table_text(out))
+        for want in ("| none-identity | ok | 10,10,10 | 네트워크에 막힘 | - |", "| none-gzip | ok | 1,1,1 | 1 | 80(추정) |", "자원 배수 none-gzip: 1.00배", "D 40000/s"):
+            assert want in txt, (want, txt)
+        r = subprocess.run([sys.executable, str(HERE / "summarize19.py"), "--campaign", str(root)], capture_output=True, text=True)
+        eq(r.returncode, 0, r.stderr)
+        assert "rule = least-d-cores · best = none-gzip" in r.stdout, r.stdout
         d = make_rep(tmp + "/t", stage="tfind", cell="none-gzip")
         r = subprocess.run([sys.executable, str(HERE / "summarize19.py"), "--tfind", str(d)], capture_output=True, text=True)
         eq((r.returncode, r.stdout.strip()), (0, "20"), "T 후보 = 기준을 지킨 가장 높은 계단")

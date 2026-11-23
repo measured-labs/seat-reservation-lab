@@ -6,6 +6,7 @@
 #   resource(설계 §4): 자리(회차, 셀)마다 앱 CPU 계단을 작은 c부터 오른다(summarize19.py --next — plan19.climb) — 처음 통과하면 그 위 계단(최대 계단 제외)은 건너뛰고
 #     '통과한 계단 위라 측정 안 함'으로 CAMPAIGN.log · campaign19.json에 남긴다 · 최대 계단은 모든 방식이 잰다 · 회차(rep)마다 따로 오른다(3회 독립).
 #     계단을 오르려면 그 계단의 유효 결과가 있어야 해서 무효 회차는 그 자리에서 곧바로 재측정한다(상한은 같다 — 다 쓰면 그 계단은 stuck · 위는 최대 계단만).
+#     네트워크에 막힌 셀(plan19.py --net-bound — identity 셀 · T × 응답 크기 > 1Gbps · Q/A 31)은 최대 계단만 재고 계단을 오르지 않는다 — CAMPAIGN.log에 NETBOUND 사유 줄.
 #   sse: 순서대로 한 번씩 → 무효 자리만 원래 순서대로 재측정(라운드).
 #   tfind(T 찾기)는 캠페인 단계가 아니다 — run19.sh --stage tfind --smoke.
 #
@@ -111,7 +112,7 @@ cond_lines() {
   return $(( ! ok ))
 }
 if (( DRY )); then
-  echo "# ADR-019 캠페인 계획 — 단계 $STAGE · id $CID · 하네스 $SHA · 결과 $ROOT$([[ "$STAGE" == resource ]] && echo " · 앱 CPU 계단 $LADDER(자리마다 작은 c부터 — 통과하면 위는 최대 계단만)")"
+  echo "# ADR-019 캠페인 계획 — 단계 $STAGE · id $CID · 하네스 $SHA · 결과 $ROOT$([[ "$STAGE" == resource ]] && echo " · 앱 CPU 계단 $LADDER(자리마다 작은 c부터 — 통과하면 위는 최대 계단만 · 네트워크에 막힌 셀은 최대 계단만)")"
   python3 -I "$SRC/plan19.py" --budget
   echo "# 순서(순번 회차 셀)"; echo "$ORDER"
   echo "# 시작 조건"; cond_lines; echo "시작 조건 판정: $( (( $? == 0 )) && echo 시작 가능 || echo 시작하지 않음)"
@@ -180,6 +181,7 @@ if [[ "$STAGE" == resource ]]; then
         skipped:*) echo "$(date -Is) SKIP rep$k $c 앱 CPU ${tok#skipped:} — 통과한 계단 위라 측정 안 함" >> "$LOG" ;;
         skipped_stuck:*) echo "$(date -Is) SKIP rep$k $c 앱 CPU ${tok#skipped_stuck:} — 무효로 남은 계단 위라 측정 안 함" >> "$LOG" ;;
         stuck:*) echo "$(date -Is) STUCK rep$k $c 앱 CPU ${tok#stuck:} — 재측정 상한을 다 써도 무효(판정 불가)" | tee -a "$LOG" >&2 ;;
+        net_bound:*) echo "$(date -Is) NETBOUND rep$k $c 앱 CPU ${tok#net_bound:} 측정 안 함($(python3 -I "$SRC/plan19.py" --net-bound "$c"))" >> "$LOG" ;;
       esac
     done
     echo "$(date -Is) CLIMB rep$k $c $act" >> "$LOG"

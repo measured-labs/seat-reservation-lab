@@ -1,6 +1,8 @@
 # k6/ADR-019 하네스 계약 (회차 폴더 · 행 형식 · 무효 사유 · 단계 결과)
 
-> 이 문서가 ADR-019 2단계 하네스의 **연결 계약**이다. 측정 명세는 `docs/plans/2026-11-22/adr-019-measurement/requirement-spec.md`(재합의 3 — Q/A 24~28), 하네스 설계는 같은 폴더의 `harness-design.md`(§4가 자원 계단 정본)다.
+> 이 문서가 ADR-019 2단계 하네스의 **연결 계약**이다. 측정 명세는 `docs/plans/2026-11-22/adr-019-measurement/requirement-spec.md`(재합의 3 — Q/A 24~29 · 재합의 4 — Q/A 30 · 31), 하네스 설계는 같은 폴더의 `harness-design.md`(§4가 자원 계단 정본)다.
+> 재합의 4가 바꾼 것: 직접 재는 목표 부하 `T_RATE` = 500/s · 필요 부하 `D_RATE` = 40,000/s(직접 재지 않음 — D 추정 필요 코어 = c(T) × D ÷ T, 선형 추정) · 판정 = D 추정 필요 코어 최소(§9 — 'Q/A 26 ① 캐시 없음이 통과하면 캐시 불필요'는 없앴다) ·
+>   압축 없는(identity) 셀은 T × 응답 크기 > 1Gbps라 **네트워크에 막힘** — 최대 계단만 재고 계단을 오르지 않는다(§0 · §9).
 > - 쓰는 쪽: `scenarios/map19.js`(행 · k6 요약) · `scripts/run19.sh`(회차 폴더 · 표본 · 덤프) · `scripts/sse19.py run`(SSE 기록).
 > - 읽는 쪽: `scripts/stale19.py` · `decode19.py` · `sse19.py analyze` · `summarize19.py` · `campaign19.sh` · `selftest19.py`.
 > - 구현과 이 문서가 다르면 구현의 결함이다(바꾸려면 이 문서를 먼저 고친다).
@@ -16,8 +18,10 @@
   `seat.seat-map.mode` · `ttl` · `cache-form` · `bytes-encoding`와 `server.compression.enabled`(gzip 셀 켬 · identity 셀 끔) · k6 `Accept-Encoding`(gzip 셀 `gzip` · identity 셀 보내지 않음).
   SSE 셀 `sse500` · `sse1000` · `sse2000` = `event-bytes-gzip` + `seat.seat-map.push.enabled=true`(연결 수만 다름).
 - **단계**(재합의 3 — 명세 Q/A 24~27):
-  - `resource`(자원 계단 — 주 결과): 회차 = (셀, 앱 CPU 수 c, rep). 부하 = 목표 조회 도착률 `T_RATE` + 고르는 사용자 `W_RATE`(모든 회차 같음) · 앱 CPU = compose `APP_CPUS`(c) — 그 밖 자원 · JVM 옵션은 모든 회차 같다(M2).
+  - `resource`(자원 계단 — 주 결과): 회차 = (셀, 앱 CPU 수 c, rep). 부하 = 목표 조회 도착률 `T_RATE`(500/s — Q/A 30) + 고르는 사용자 `W_RATE`(모든 회차 같음) · 앱 CPU = compose `APP_CPUS`(c) — 그 밖 자원 · JVM 옵션은 모든 회차 같다(M2).
     앱 CPU 계단 = `CPU_STEPS`(오름차순 · 마지막 = 최대 계단 · 최대 ≤ `CPU_MAX_ALLOWED` = .164 16스레드 − DB 4 − Redis 1 − 여유 1).
+  - **네트워크에 막힌 셀**(`plan19.net_bound` · `plan19.py --net-bound <셀>` — Q/A 31): 압축 없는(identity) 셀이고 `T_RATE` > `IDENTITY_NET_RATE`(1Gbps ÷ 비압축 맵 약 0.7MB ≈ 170/s)이면 —
+    지금 값으로 `none-identity` · `*-bytes-identity` 6방식. 계획 단계에서 정한다: 그 셀의 계단 = 최대 계단 하나(`plan19.ladder_of`) · 계단 오르기 안 함 · c(T) · D 추정 없음 · 판정 후보 제외.
   - `sse`(연결 계단 하나 + 저속 쓰기 — 앱 CPU = 최대 계단).
   - `tfind`(T 찾기 — dry-run 도구 · 캠페인 단계 아님 · `--smoke`만): none-gzip × 최대 계단 앱 CPU에서 조회 도착률 계단 `TFIND_STEPS`를 올려 기준을 겨우 지키는 도착률 = T 후보(`summarize19.py --tfind`).
   - 단계는 캠페인을 따로 돌린다(사용자 확인 — 단계마다).
@@ -113,8 +117,8 @@
 - **resource**: `stale`(§5) · `stale_samples{rows, good, expected}` · `decode`(§6 요약) · `client_ms{p50, p99}` = 조회 p50 · p99 + 해제+파싱 p50 · p99 ·
   `resource` = 계단마다 같은 지표 한 줄 `{cpus, rate, pass, why[], view_p50, view_p99, hold_p99, err_rate, client_p50, client_p99, decode_p50, decode_p99, wire_bytes(본문 — §6 표본),
   false_hold, stale_late_p50, stale_late_p99, stale_late_frac, app_cpu, app_mem_max_mib, db_cpu, redis_cpu(판정 구간 docker stats), redis_failures(앱 지표 seat.seatmap.redis.failures 증가 — op 합 · 카운터 없음 = 0),
-  network_bound(identity 셀 · T > IDENTITY_NET_RATE — '네트워크에 막힘' 표지)}`.
-- **tfind**: `tfind = {first_fail, limit, cpus}` — 한계 = 처음 어긴 계단 바로 아래 계단의 도착률(첫 계단부터 어기면 0 · 다 지키면 마지막 계단) = T 후보. `summarize19.py --tfind <회차 폴더>`가 출력한다(status ok · 한계 > 0이 아니면 exit 1).
+  network_bound(identity 셀 · 그 회차 부하 > IDENTITY_NET_RATE — 회차 단위 표지 · 캠페인 판정은 §9의 계획 단계 net_bound를 쓴다)}`.
+- **tfind**(dry-run 도구 — T는 이것으로 찾은 500/s를 Q/A 30에서 고정): `tfind = {first_fail, limit, cpus}` — 한계 = 처음 어긴 계단 바로 아래 계단의 도착률(첫 계단부터 어기면 0 · 다 지키면 마지막 계단) = T 후보. `summarize19.py --tfind <회차 폴더>`가 출력한다(status ok · 한계 > 0이 아니면 exit 1).
 - **sse**: `sse = {conns, ready, snap_ms_p50 · p99(연결 → 첫 맵), snap_bytes_p50, container_mem{before_mib, after_mib, per_conn_kib}, heap{…}, propagation}` · `resources_write`(저속 쓰기 창).
   연결당 메모리 = (모든 연결이 첫 맵을 받은 뒤 6초의 앱 컨테이너 메모리 중앙값 − 열기 전 6초 중앙값) ÷ 준비된 연결 수(20만 외삽은 결과 문서에서 추정으로만).
 
@@ -171,20 +175,32 @@ status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summari
 
 ## 9. 캠페인 — 계단 오르기와 집계(`campaign19.json`)
 
+- **네트워크에 막힌 셀**(§0): 자리마다 최대 계단만 잰다(통과 · 어김 모두 계단을 오르지 않음 · 무효면 같은 계단 재측정 — 상한 같음). `--next`는 끝에 `net_bound:<재지 않은 계단>`을 붙이고
+  `CAMPAIGN.log`에 `NETBOUND rep<k> <셀> 앱 CPU <…> 측정 안 함 — <사유>`(T × 응답 크기 > 1Gbps) 줄을 남긴다 · 표의 그 계단 칸 `note` = `네트워크에 막혀 측정 안 함(최대 계단만)`.
+  그 셀의 다른 계단 폴더가 있어도(스모크 등) 표 · 판정은 최대 계단만 본다.
 - **계단 오르기(resource — 설계 §4 · `plan19.climb` · `summarize19.py --next <단계 폴더> <rep> <셀>`)**: 자리(rep, 셀)마다 작은 c부터 잰다 — 처음 통과(pass)하면 그 위 계단(최대 계단 제외)은 건너뛰고
   `CAMPAIGN.log`에 `SKIP … 통과한 계단 위라 측정 안 함` · 표의 계단 칸 `skipped_reps` · `note`로 남긴다(조용히 빼지 않는다) · **최대 계단은 모든 방식 · 모든 rep이 잰다**.
   재측정 상한을 다 써도 무효인 계단은 `stuck` — 그 위는 판정할 수 없어 최대 계단만 잰다(`무효로 남은 계단 위라 측정 안 함`) · 그 자리는 `--check` exit 4.
-  `--next` 출력 = `run <c> <시도>` | `done[ stuck:…][ skipped:…][ skipped_stuck:…]` | `done defect:<c>`.
+  `--next` 출력 = `run <c> <시도>` | `done[ stuck:…][ skipped:…][ skipped_stuck:…][ net_bound:…]` | `done defect:<c>`.
 - **3회 처리**: rep마다 **따로 오른다**(rep 1의 결과로 rep 2 · 3의 계단을 정하지 않는다 — 한 회차의 잡음이 나머지 회차의 계단 목록을 정하지 않게).
   rep k의 필요 자원 c_k = 처음 통과한 계단(최대 계단에서도 어기면 없음). 방식의 **필요 자원 `needed` = 3회 모두 통과한 가장 작은 계단 = max(c_k)**('문제없이 처리'의 보수 기준 ·
   통과한 계단 위는 통과로 본다 — 계단을 건너뛴 전제와 같다) · 한 rep이라도 최대 계단에서 어기면 없음(= 이 서버로 불가). 참고로 `needed_median`(3회 중앙값) · `agree`(3회가 같은가) ·
   `nonmonotonic_reps`(아래 계단에서 통과했는데 최대 계단에서 어긴 rep — 단조 가정이 깨진 회차: 사람이 본다)를 함께 적는다.
-- `table[셀]` = `{state(ok · stuck · incomplete), rate(T), needed_by_rep, needed, needed_median, agree, nonmonotonic_reps, per_c{"c": 계단 칸}, at_max(최대 계단 칸의 지표), verdict?}` ·
+- **c(T) · D 추정(Q/A 30)**: `c_t` = `needed`(계단을 다 잰 `state = ok` 방식만 · 네트워크에 막힌 셀은 없음) · `d_est_cores` = c(T) × `D_RATE` ÷ T(T = 잰 부하 `rate` — 없으면 `T_RATE`) — **선형 추정**이라 표에 `(추정)`으로 적는다
+  (캐시 방식은 DB 읽기가 TTL · 변경마다라 실제로는 선형보다 유리할 수 있음 · 앱 한 대가 아니라 '총 코어'). `ct_status` = `ok` · `incomplete`(계단 미완) · `stuck`(무효로 남은 계단 있음) ·
+  `max-fail`(최대 계단 실패 — D 추정 불가) · `net-bound`(네트워크에 막힘) · `ct_status_text` = 그 한국어. 잰 부하가 `T_RATE`와 다르면(스모크 등) `rate_note`.
+- `table[셀]` = `{state(ok · stuck · incomplete), rate(T), needed_by_rep, needed, needed_median, agree, nonmonotonic_reps, network_bound, c_t, d_est_cores, ct_status, ct_status_text, t_rate, d_rate, est_note?, rate_note?,
+  per_c{"c": 계단 칸}, at_max(최대 계단 칸의 지표), verdict?(네트워크에 막힘 사유 · 최대 계단 실패)}` ·
   계단 칸 = `{measured(유효 회차 수), pass, fail, skipped_reps, skipped_stuck_reps, stuck_reps, note?, network_bound, 지표 중앙값 + _range}`(지표 = §4 resource 줄).
-- **판정(`decision` — Q/A 26 · 값은 plan19)**: 방식이 빠졌거나 `state ≠ ok`이면 `incomplete`(판정하지 않음). ① none-gzip · none-identity 중 하나라도 `needed`가 있으면 `1-none`(캐시 불필요 —
-  그 밖 방식의 자원 절감은 결과로만) ② 아니면 `needed`가 있는 방식 중 **최대 계단의 헛선점**이 같은 전송 형태 none 대비 +`DECIDE_FALSE_HOLD_PP`%p 안인 후보 → `needed` 최소 →
+- **판정(`decision` — Q/A 31 · Q/A 26을 바꿈 · 값은 plan19)**: 방식이 빠졌거나 `state ≠ ok`이면 `incomplete`(판정하지 않음).
+  `d_est_cores`가 있는 방식만 후보(캐시 없음 none도 같은 후보 — '캐시 없음이 통과하면 캐시 불필요' 규칙은 없다) · 네트워크에 막힌 셀 = `rejected` `network-bound` · 최대 계단 실패 = `max-step-fail`(D 추정 불가) →
+  **최대 계단의 헛선점**이 같은 전송 형태 none 대비 +`DECIDE_FALSE_HOLD_PP`%p 안(값이 없으면 `판정 불가`) → `d_est_cores` 최소(`least-d-cores` · `d_est_cores` · `c_t`) →
   동률이면 더 단순한 쪽(`MODE_RANK` none < ttl < event < redis · 같은 방식이면 `FORM_RANK` bytes < objects) — 그래도 여럿이면 `best = null`(`simplest`에 남김 · 사람이 정함) ·
-  후보가 없으면 `2-no-candidate` ③ 어느 방식도 `needed`가 없으면 `3-impossible`(이 서버로 불가 — 필요 자원은 추정). 기본값 결정은 사람이 한다.
+  헛선점으로 다 빠지면 `no-candidate` · D 추정이 되는 방식이 없으면 `impossible`.
+  **자원 배수**(`multiple` — best · `multiples` — simplest 각각) = `{ref, value, text}` · value = 같은 전송 형태 캐시 없음(`none-<전송>`)의 `d_est_cores` ÷ 고른 방식의 `d_est_cores`(추정) ·
+  캐시 없음이 D 추정 불가(최대 계단 실패 · 네트워크에 막힘 · 계단 미완)면 value = null · text = `캐시 없음 불가(…)`. 기본값 결정은 사람이 한다.
+- **표 출력**(`summarize19.py --campaign <resource 단계 폴더>`): 방식마다 `| 방식 | 상태 | 회차별 처음 통과 | c(T)(또는 ct_status_text) | D 추정 필요 코어(추정) | 최대 계단 조회 p99 · 헛선점 · 앱 CPU · DB CPU | 비고(verdict · rate_note · 단조 아님) |`
+  + 판정 줄(rule · best · 자원 배수 · 동률 · 제외 사유) — 전체는 `campaign19.json`.
 - `sse`: `table[셀]` = `{ready, snap_ms_p99, prop_p50, prop_p99, per_conn_kib, app_cpu_write}`.
 
 ## 10. 로컬 검증(`run19.sh --local`)
