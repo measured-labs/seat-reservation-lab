@@ -46,6 +46,8 @@
 | 11-23 16:4x | 구현 워커 루프 7 수정 회수(Opus · 151,063 토큰 · 16:19~16:35): 무결성 = CRC32(머리 다섯 칸 글자 그대로 + 공백 + 담은 본문) · 길이 칸 직후 형태 무관 본문 상한(GUNZIP_LIMIT 16MiB) · 바이트로 바꾸기 전 글자 수로 한 번 더 거름 · 옛 값(본문만 덮음)은 get 실패 → 다시 담김 · 수정 전 실패 7/20(`응답 16777217바이트 · 기대 2068바이트` · `Expected size is 336, actual size is 2089` · `expected: <{491=false}> but was: <{491=true}>` · `expected: <17.0> but was: <16.0>`) · adr019 40 · impl 53 · bytesimpl 89 · 실패 0 · blind 58 실패(모두 '형식 알아내기 — 무결성 칸이 하나로 정해지지 않음' — blind 시험이 본문만 덮는 CRC를 전제 · 계약 변경 탓) | blind 회수 대기 |
 | 11-23 16:5x | blind 워커 회수(Opus · 158,968 토큰 · worktree wt-blind7 · 16:19~16:35): 형식 알아내기 후보에 머리 + 본문 꼴 49 × 체크섬 8 · 자기 점검 그대로 · 새 시험 HeadIntegrity(머리 칸마다 한 글자 · 시각 미래 + 선점 + TTL × 3) · identity 96MiB 크기 상한(redis-timeout 30s 그 컨텍스트만) · 도구 단위 시험 6 · 옛 구현에서 새 시험 5 실패(세대 바뀜 failures +0 · 시각 바뀜 옛 맵 적중 · 100MB 본문 적중) · 기존 270 실패 0 · 본 트리 복사 → **adr019bytes 단독 실행 281 · 실패 0 · 건너뜀 6**(구현 워커의 58 실패 해소 · 새 5 통과) | 메인 전체 시험 실행 중 |
 | 11-23 17:4x | 메인 전체 `./gradlew :main-app:test --rerun` 종료 0(43분 14초) · 1888 · 통과 1858 · 실패 0 · 건너뜀 30(adr019bytes 281 · bytesimpl 89 · impl 53 · adr019 40) · code 커밋 811bce753(머리 칸 무결성 · 크기 상한) · ba09c37e9(blind) → 리뷰 루프 8 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr019m/rv8 · base db47b8ea3 · **리뷰한 SHA ba09c37e9** · M9 범위 · 크기 보장 범위 명시) | 리뷰 8 실행 중 |
+| 11-23 18:3x | 리뷰 루프 8 회수: codex high **지적 0 · OQ 0**(렌즈 8개 verified) ∥ Opus(347,682 토큰) **구현 결함 0** · 시험 지적 1(I1 — 구현 쪽 identity 크기 상한 · 경계 시험이 Redis 제한 시간 기본 200ms 컨텍스트에서 돌아 제한 시간 실패와 크기 판정을 못 가름 · 경계 적중은 거짓 실패 가능) · OQ1(정적 Metrics — 메인 grep 0) · 메인 첫 판정 I1 후보(blind 96MiB 시험이 30s로 판별) → codex 감사: blind는 96MiB 거부만 보고 16MiB 경계 적중은 안 봄 — 후보 근거 부족 → I1 채택(시험 공백 · 시험 설정 한 줄 — 낮음 stakes라 메인 직접): SeatMapBytesRedisIdentityContentTest에 `seat.seat-map.redis-timeout=30s` · 그 클래스 10 · 실패 0 · 판별력 확인(변이 — SeatMapView.kt:263 상한 검사를 지우면 `응답 16777217바이트 · 기대 2068바이트`로 실패 · 되돌림 확인) | 메인 전체 시험 실행 중 |
+| 11-23 19:2x | 메인 전체 `./gradlew :main-app:test --rerun` 종료 0(43분 15초) · 1888 · 통과 1858 · 실패 0 · 건너뜀 30 · 시험 커밋 194eaeac6 · 리뷰 루프 8: 코드 결함 0(두 리뷰) · 채택은 시험 설정 한 줄(I1 — fixed · 변이로 판별력 확인) | 사용자에게 리뷰 마감 확인 |
 
 ## 리뷰 ledger
 
@@ -88,6 +90,8 @@
 | H2 | 7 | opus F1 | SeatMapView.kt:243-259 · :179 | 실행 — debb4356e · Rv7ReproHeaderTest · `expected: <{396=false}> but was: <{396=true}>` · get 실패 0 | 데이터 | 채택 — M9 '우연한 손상(바이트 뒤집힘)' · 계약 §3 무결성이 머리 칸도 | | fixed(811bce753) |
 | Q2-7 | 7 | opus Q2 · 감사 | SeatMapView.kt:211 · :181(objects 값) | — | 데이터 | 후보(A) → NEXT — 1단계 objects Redis 값의 무결성 · 회차 대조 · M9 범위를 bytes 값으로 명세에 명시(§4 금지영역) | 정리 |
 | OQ-7 | 7 | opus Q1 · Q3 | — | — | 검증 | 답(정적 Metrics 0 · 측정은 셀마다 Redis 비움) | 정리 |
+| I1 | 8 | opus F1 · 감사 | adr019bytesimpl/SeatMapBytesRedisContentTest.kt:117-152 · :344-346 | 변이 — 상한 검사 제거 시 30s 컨텍스트에서 실패(판별력 확인) · 200ms 컨텍스트의 거짓 통과 · 실패는 전송 시간에 달려 정해진 재현 불가 | 검증 | 채택 — 시험 공백 예외 · 시험 설정 한 줄 | | fixed(194eaeac6) |
+| OQ-8 | 8 | opus OQ1 | build.gradle.kts:68 | 메인 grep 0 | 검증 | 답 | 정리 |
 
 ## 생략한 검증
 
