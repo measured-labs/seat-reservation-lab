@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""ADR-019 화면 나이 · 헛선점 계산(명세 M5 · Q/A 4 · 하네스 설계 §4 · 계약 INTERFACE.md §5).
+
+    stale19.py <회차 폴더>   → <회차>/stale.json {false_hold, stale} 을 쓰고 같은 JSON을 표준 출력에
+
+입력 = rows19.log(.gz — map19.js 행: k = v 표본 · m 고르는 맵 · h 선점 · r 해제).
+- 좌석 상태 기록(바뀐 시각) = k6 쓰기 결과: 선점 201 → 팔림(시각 = 응답 받은 시각 t1) · 해제 204 → 빔(t1). 응답 받은 시각은 커밋보다 늦다(M5 한계 —
+  늦음을 작게 잰다). 회차 시작 상태 = 모든 좌석 빔(시드 대조가 확인).
+- 표본 v(받은 시각 t1 · 팔린 좌석 목록)마다, t1까지 한 번이라도 바뀐 좌석(touched)에 대해: 보인 값 ≠ t1의 실제 값이면
+    · 다음 쓰기 응답이 t1 뒤 STALE_AHEAD_TOL_MS 안에 와서 보인 값이 되면 '앞섬'(ahead — 커밋은 응답보다 먼저라 표본이 먼저 볼 수 있다 · 늦음 아님)
+    · 아니면 늦음 = t1 − (마지막 바뀐 시각)(그 좌석이 보인 값과 다른 값으로 바뀐 뒤 줄곧 다른 값이었다).
+  한 번도 바뀌지 않은 좌석을 팔림으로 보이면 '설명 안 됨'(unexplained — k6가 모르는 쓰기)으로 센다.
+- 지표: late_frac = 늦은 (표본, 좌석) ÷ touched (표본, 좌석) · late_ms p50 · p99(늦은 쌍만) · resp_late_ms p50 · p99(표본마다 가장 늦은 좌석 — 없으면 0).
+- 헛선점 = 선점 거절 중 SEAT_NOT_AVAILABLE ÷ 선점 시도(좌석을 고른 h 행 전부)."""
+import bisect
+import gzip
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import plan19  # noqa: E402
+
+
+def pct(xs, q):
+    """가장 가까운 순위 백분위(정렬 · ⌈q/100 × n⌉번째) — 빈 목록은 None."""
+    if not xs:
+        return None
+    s = sorted(xs)
+    k = max(1, -(-q * len(s) // 100))
+    return s[min(len(s), int(k)) - 1]
+
+
+def load_rows(path):
+    """rows19.log(.gz) → 행 목록. k6 --log-format=json 줄의 msg가 행 JSON이다. 깨진 줄은 bad로 센다."""
+    p = Path(path)
+    if not p.exists():
+        gz = Path(str(p) + ".gz")
+        p = gz if gz.exists() else p
+    opener = gzip.open if str(p).endswith(".gz") else open
+    rows, bad = [], 0
+    with opener(p, "rt") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                o = json.loads(line)
+                msg = o.get("msg") if isinstance(o, dict) and "msg" in o else None
+                r = json.loads(msg) if msg is not None else o
+                if isinstance(r, dict) and "k" in r:
+                    rows.append(r)
+                else:
+                    bad += 1
+            except (ValueError, TypeError):
+                bad += 1
+    return rows, bad
+
+
+def write_events(rows):
+    """좌석 → [(t1, 빔 여부)] 시각순 — 선점 201 = 팔림(False) · 해제 204 = 빔(True)."""
+    ev = {}
+    for r in rows:
+        if r.get("k") == "h" and r.get("s") == 201:
+            ev.setdefault(r["seat"], []).append((r["t1"], False))
+        elif r.get("k") == "r" and r.get("s") == 204:
+            ev.setdefault(r["seat"], []).append((r["t1"], True))
+    for v in ev.values():
+        v.sort()
+    return ev
+
+
+def stale(samples, events, ahead_tol_ms):
+    """samples = [{t1, sold:[…]}] · events = write_events(). 반환 = 집계 dict(모듈 머리말)."""
+    times = {s: [t for t, _ in v] for s, v in events.items()}
+    late, resp_late = [], []
+    touched = ahead = unexplained = n_samples = 0
+    for v in samples:
+        if v.get("sold") is None:
+            continue
+        n_samples += 1
+        t, sold = v["t1"], set(v["sold"])
+        worst = 0.0
+        for seat, evs in events.items():
+            k = bisect.bisect_right(times[seat], t)
+            shown_avail = seat not in sold
+            if k == 0:
+                if not shown_avail:   # 아직 바뀌지 않은 좌석을 팔림으로 — 곧 올 선점 응답이면 앞섬
+                    if evs[0][1] is False and evs[0][0] - t <= ahead_tol_ms:
+                        ahead += 1
+                    else:
+                        unexplained += 1
+                continue
+            touched += 1
+            if evs[k - 1][1] == shown_avail:
+                continue
+            if k < len(evs) and evs[k][1] == shown_avail and evs[k][0] - t <= ahead_tol_ms:
+                ahead += 1
+                continue
+            d = t - evs[k - 1][0]
+            late.append(d)
+            worst = max(worst, d)
+        unexplained += len([s for s in sold if s not in events])
+        resp_late.append(worst)
+    return {"samples": n_samples, "touched_pairs": touched, "late_pairs": len(late), "ahead_pairs": ahead, "unexplained": unexplained,
+            "late_frac": (len(late) / touched) if touched else None, "late_ms_p50": pct(late, 50), "late_ms_p99": pct(late, 99),
+            "resp_late_ms_p50": pct(resp_late, 50), "resp_late_ms_p99": pct(resp_late, 99)}
+
+
+def false_hold(rows, step=None):
+    """헛선점 = SEAT_NOT_AVAILABLE ÷ 선점 시도(h 행 — step을 주면 그 계단만)."""
+    hs = [r for r in rows if r.get("k") == "h" and (step is None or r.get("st") == step)]
+    n = len(hs)
+    ok = sum(1 for r in hs if r.get("s") == 201)
+    na = sum(1 for r in hs if r.get("s") == 409 and r.get("c") == "SEAT_NOT_AVAILABLE")
+    return {"attempts": n, "ok": ok, "not_available": na, "other": n - ok - na, "ratio": (na / n) if n else None}
+
+
+def run(rep_dir):
+    d = Path(rep_dir)
+    plan = json.loads((d / "plan.json").read_text())
+    rows, bad = load_rows(d / "rows19.log")
+    samples = [r for r in rows if r.get("k") == "v"]
+    tol = plan.get("judge", {}).get("stale_ahead_tol_ms", plan19.STALE_AHEAD_TOL_MS)
+    out = {"bad_rows": bad, "false_hold": false_hold(rows), "stale": stale(samples, write_events(rows), tol) if samples else None}
+    (d / "stale.json").write_text(json.dumps(out, ensure_ascii=False))
+    return out
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    print(json.dumps(run(sys.argv[1]), ensure_ascii=False))
