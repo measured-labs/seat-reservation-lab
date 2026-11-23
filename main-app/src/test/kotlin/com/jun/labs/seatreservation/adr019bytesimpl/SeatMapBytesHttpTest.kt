@@ -58,9 +58,12 @@ abstract class SeatMapBytesHttpCases(
     private val mapper = ObjectMapper()
     private val s: Long get() = schedule.id!!
 
-    private fun get(scheduleId: Long, acceptEncoding: String?): HttpResponse<ByteArray> = http.send(
+    private fun get(scheduleId: Long, acceptEncoding: String?): HttpResponse<ByteArray> = get(scheduleId, listOfNotNull(acceptEncoding))
+
+    /** [lines] = Accept-Encoding 머리 줄들(줄마다 따로 보낸다 · 빈 목록 = 머리 없음) */
+    private fun get(scheduleId: Long, lines: List<String>): HttpResponse<ByteArray> = http.send(
         HttpRequest.newBuilder(URI.create("http://localhost:$port/api/schedules/$scheduleId/seats"))
-            .apply { if (acceptEncoding != null) header("Accept-Encoding", acceptEncoding) }.GET().build(),
+            .apply { for (l in lines) header("Accept-Encoding", l) }.GET().build(),
         HttpResponse.BodyHandlers.ofByteArray(),
     )
 
@@ -104,6 +107,23 @@ abstract class SeatMapBytesHttpCases(
         }
     }
 
+    /**
+     * Accept-Encoding 표(1500석 — Tomcat 압축 대상 크기) — Content-Encoding 유무가 표(objects · 응답 압축 켬에서 Tomcat이 정하는 것)와 같고 푼 본문이 objects와 같다.
+     * 이 셀이 gzip으로 답하는 것은 표가 gzip이고 이 셀이 gzip을 내는 셀일 때다([gzipFor]). DB 한 번 · 캐시 적중 한 번씩.
+     */
+    @Test
+    fun `Accept-Encoding 표 — Content-Encoding이 objects 압축 켬과 같다`() {
+        mixedSeats(1500)
+        val expected = objectsBytes(adapter, view.readDb(s))
+        for ((lines, gzip) in ACCEPT_ENCODING_TABLE) repeat(2) {
+            val r = get(s, lines)
+            val encodings = r.headers().allValues("Content-Encoding")
+            val want = gzip && gzipFor(expected.size)
+            assertEquals(if (want) listOf("gzip") else emptyList(), encodings, "Accept-Encoding=$lines")
+            assertContentEquals(expected, if (want) gunzipOnce(r.body()) else r.body(), "Accept-Encoding=$lines")
+        }
+    }
+
     @Test
     fun `회차 없음 404 SEAT_NOT_FOUND · 0석 회차 빈 배열`() {
         for (ae in listOf(null, "gzip")) {
@@ -116,6 +136,46 @@ abstract class SeatMapBytesHttpCases(
         assertContentEquals("[]".toByteArray(), body(get(s, "gzip"), gzipFor(2)))
     }
 }
+
+/**
+ * Accept-Encoding 머리 줄들 → objects · 응답 압축 켬(압축 대상 크기)에서 Tomcat 10.1이 gzip으로 답하나.
+ * Tomcat 규칙(CompressionConfig.useCompression · AcceptEncoding.parse · HttpParser.readWeight): 줄마다 토큰 목록 · q가 0보다 큰 `gzip`(대소문자 무시)이 하나라도 있으면 gzip.
+ * q는 소문자 `q=`만 읽고 소수 셋째 자리까지 · 1보다 크거나 형식이 틀리면(대문자 Q · q 뒤 다른 매개변수 · q 아닌 매개변수) 0으로 보고 버린다. `*` · `x-gzip` · `identity`는 gzip이 아니다.
+ * 이 표를 objects 셀(SeatMapObjectsTtlCompressionOnTest)이 실제 Tomcat으로 지킨다.
+ */
+val ACCEPT_ENCODING_TABLE: List<Pair<List<String>, Boolean>> = listOf(
+    emptyList<String>() to false,
+    listOf("") to false,
+    listOf("gzip") to true,
+    listOf("GZip") to true,
+    listOf("gzip;q=0") to false,
+    listOf("gzip;q=0.0") to false,
+    listOf("gzip;q=0.000") to false,
+    listOf("gzip;q=0.0001") to false,
+    listOf("gzip;q=0.001") to true,
+    listOf("gzip;q=1") to true,
+    listOf("gzip;q=1.0") to true,
+    listOf("gzip;q=1.5") to false,
+    listOf("gzip ; q = 0.5") to true,
+    listOf("GZIP;Q=0") to false,
+    listOf("gzip;Q=1") to false,
+    listOf("gzip;level=1") to false,
+    listOf("gzip;q=0.5;level=1") to false,
+    listOf("*") to false,
+    listOf("*;q=0") to false,
+    listOf("deflate, gzip;q=0") to false,
+    listOf("deflate, gzip;q=0.5") to true,
+    listOf("identity") to false,
+    listOf("gzip, *;q=0") to true,
+    listOf("gzip;q=0, gzip") to true,
+    listOf("gzip, gzip;q=0") to true,
+    listOf("x-gzip") to false,
+    listOf("gzipx") to false,
+    listOf("@@, gzip") to true,
+    listOf("deflate", "gzip") to true,
+    listOf("gzip;q=0", "deflate") to false,
+    listOf("gzip;q=0", "gzip") to true,
+)
 
 /** bytes · ttl · 응답 압축 켬 — gzip을 받는 요청에는 크기와 무관하게 캐시의 gzip 바이트(한 겹) */
 @TestPropertySource(properties = [MAP_TTL, FORM_BYTES, COMPRESSION_ON])

@@ -154,12 +154,13 @@ class SeatMapBytesNoneTest : SeatMapBytesBase() {
     }
 }
 
-/** Accept-Encoding 판정(Tomcat 응답 압축과 같은 판정) */
+/** Accept-Encoding 판정(Tomcat 10.1 응답 압축 CompressionConfig.useCompression과 같은 판정) — 표는 ACCEPT_ENCODING_TABLE(실제 서버 시험과 공용) */
 class SeatMapAcceptsGzipTest {
     @Test
-    fun `gzip 토큰이 있으면 true — 대소문자 · q · 다른 토큰과 섞여도`() {
-        for (h in listOf("gzip", "GZip", "deflate, gzip", "gzip;q=0.5", " br ; q=1 , gzip ")) assertTrue(SeatMapController.acceptsGzip(h), h)
-        for (h in listOf(null, "", "deflate", "br", "*", "x-gzip", "gzipx")) assertFalse(SeatMapController.acceptsGzip(h), "$h")
+    fun `gzip 토큰이 q 0보다 크게 있으면 true — 표 전부`() {
+        for ((lines, gzip) in ACCEPT_ENCODING_TABLE) assertEquals(gzip, SeatMapController.acceptsGzip(lines), "$lines")
+        for (h in listOf("gzip", "GZip", "deflate, gzip", "gzip;q=0.5", " br ; q=1 , gzip ")) assertTrue(SeatMapController.acceptsGzip(listOf(h)), h)
+        for (h in listOf(null, "", "deflate", "br", "*", "x-gzip", "gzipx")) assertFalse(SeatMapController.acceptsGzip(listOfNotNull(h)), "$h")
     }
 }
 

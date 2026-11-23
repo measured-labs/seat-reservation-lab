@@ -2,13 +2,16 @@ package com.jun.labs.seatreservation.api
 
 import com.jun.labs.seatreservation.service.impl.seatmap.SeatMapBody
 import com.jun.labs.seatreservation.service.impl.seatmap.SeatMapView
+import jakarta.servlet.http.HttpServletRequest
+import org.apache.tomcat.util.http.parser.AcceptEncoding
 import org.springframework.context.annotation.Profile
 import org.springframework.http.HttpHeaders
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
-import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RestController
+import java.io.IOException
+import java.io.StringReader
 
 /**
  * ADR-014 좌석 맵(§설계-3.3 · Q11) — 페이지 없음(회차당 1만 석) · 보이는 상태만. 모든 만료 방식에서 연다.
@@ -30,11 +33,11 @@ class SeatMapController(
     @GetMapping("/api/schedules/{scheduleId}/seats")
     fun seats(
         @PathVariable scheduleId: Long,
-        @RequestHeader(HttpHeaders.ACCEPT_ENCODING, required = false) acceptEncoding: String?,
+        request: HttpServletRequest,
     ): ResponseEntity<*> {
         if (!seatMap.servesBytes) return ResponseEntity.ok(seatMap.seats(scheduleId))
         val stored = seatMap.body(scheduleId)
-        val gzip = stored.gzipped && acceptsGzip(acceptEncoding)
+        val gzip = stored.gzipped && acceptsGzip(request.getHeaders(HttpHeaders.ACCEPT_ENCODING)?.toList().orEmpty())
         // Content-Type은 정하지 않는다 — Spring 협상이 고른다(SeatMapBodyConverter). 쓰는 바이트 = gzip 그대로(Content-Encoding: gzip) 또는 JSON
         return ResponseEntity.ok()
             .header(HttpHeaders.VARY, HttpHeaders.ACCEPT_ENCODING)
@@ -44,10 +47,18 @@ class SeatMapController(
 
     companion object {
         /**
-         * `Accept-Encoding`에 gzip이 있나 — Tomcat 응답 압축(CompressionConfig.useCompression)과 같은 판정: 대소문자 무시 · q 값은 보지 않는다 · `*`는 gzip으로 보지 않는다.
-         * q를 따로 보면 `gzip;q=0`에 압축 없는 JSON을 내도 압축 켬인 Tomcat이 그것을 다시 gzip한다(objects 응답과도 달라진다).
+         * 요청이 gzip을 받나 — Tomcat 10.1 CompressionConfig.useCompression의 Accept-Encoding 판정과 같음(objects 응답에 Tomcat이 압축을 거는 조건 — 그래서
+         * Content-Encoding이 objects와 같다). [lines] = `Accept-Encoding` 머리 줄들. 줄마다 Tomcat의 파서(AcceptEncoding.parse — q가 0인 토큰은 버린다)로 읽고,
+         * `gzip`(대소문자 무시)이 하나라도 남으면 받는다. q는 소문자 `q=`만 · 소수 셋째 자리까지 읽고, 1보다 크거나 형식이 틀리면 0으로 본다(HttpParser.readWeight) ·
+         * `*` · `x-gzip` · `identity`는 gzip이 아니다. 줄을 읽다 실패하면 받지 않는 것으로 본다(Tomcat은 그때 압축하지 않는다).
+         * Tomcat이 보는 `TE` 머리(Transfer-Encoding 압축)는 보지 않는다.
          */
-        internal fun acceptsGzip(header: String?): Boolean =
-            header?.split(',')?.any { it.substringBefore(';').trim().equals("gzip", ignoreCase = true) } == true
+        internal fun acceptsGzip(lines: List<String>): Boolean = lines.any { line ->
+            try {
+                AcceptEncoding.parse(StringReader(line)).any { it.encoding.equals("gzip", ignoreCase = true) }
+            } catch (e: IOException) {
+                return false
+            }
+        }
     }
 }
