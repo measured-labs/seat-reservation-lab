@@ -64,6 +64,7 @@
 | 11-24 00:4x | 사용자 "진행하자"(측정 전 고정 값 확인 — 계단 1·2·4·8·10 · T 500 · D 40000 · W 10 · 120s(앞 10s 제외) · 조회 p99 500ms · 선점 p99 100ms · 오류 1% · 헛선점 +2%p · 표본 1/20 · 4g · 200ms) · 사용자 질문(진행 상황 · 도커 볼륨 삭제 영향) → 메인 확인(읽기만): 하네스는 회차마다 down -v라 볼륨 재사용 없음 · 고정 이미지(.164 seatlab-app:c0d440c9 · postgres:16 · redis:7-alpine) ID 그대로 · 상주 컨테이너 Up · 디스크 여유 33G · **측정 전 고정 커밋 8b34c57f9**(plan19 FIXED=True · '잠정' 주석 → '고정(2026-11-24)' · TFIND_STEPS를 smoke19-164b 계단으로) · selftest 27/27 · budget 7.23~15.48h | 리뷰 루프 1(하네스 · 고정 커밋) |
 | 11-24 00:5x | task 02 리뷰 루프 1 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr019m/hv1 · base ed774a02d · **리뷰한 SHA 8b34c57f9** · diff k6/ADR-019 3,774줄 · spec · 하네스 설계 · 계약 · 미러 = k6/ADR-019(results 제외) · ADR-018 · 009 · 014 재사용 · main-app/src/main · ADR-019 · 010 · 011) · 내부 IP · 홈 경로 가림(<LAB_HOST> · <HOME> — 남은 것 0) · 시크릿 스캔 자리표시자 1건뿐 → codex high ∥ Opus 리뷰어 | 리뷰 실행 중 |
 | 11-24 01:3x | 하네스 리뷰 루프 1 회수: codex high 8(높음 3 · 중간 5) + OQ 2 ∥ Opus(299,040 토큰) 8(중간 3 · 낮음 5) + OQ 7 · 메인 재현(selftest 도우미 · scratchpad/hv1repro/repro.py · 8b34c57f9): 고르는 사용자 맵 503 · 선점 상태 0이 판정에 안 들어감(pass=True · why=[]) · c1 통과 · c10 실패 × 3이 c_t 1 · D 추정 80으로 후보 · DB CPU 1코어도 config_check 0 · DB · Redis · PC 표본 없어도 ok · ok + 요약 없음 = 계단 실패 · 표본 뒤 보낸 해제를 앞섬으로(late 0) · 판정 표본 0 + 연결 실패 = 환경 무효 → **7건 모두 재현** · 판정 K1~K15 채택(K6 · K7 · K8 · K11~K14 코드로만 확인 · K14 시험 공백) · codex 감사 7건 수용(K10 원인 구분 · K12 송신 지연 근거 · K8 서버 쪽 종료는 결과 · K11 제외 기준 = 판정 실패 · Q-d 명세 변경 필요 · Q-f M5 한계 명시 · Q-h 실제 서버 확인) · .164 실제 확인(seatlab 컨테이너 · 볼륨 0 · llm 모델 볼륨은 다른 프로젝트) · 사용자 결정 identity = 회선 아래 부하(Q/A 32) · Q/A 33 정리 | 수정 워커 |
+| 11-24 04:4x | 하네스 루프 1 수정 워커 회수(Opus · 394,068 토큰 · 04:02~04:36): K1~K15 · Q/A 32 · 추가 지시(시간 상한에 닿은 상태 0 = 서버 쪽 근거 → 결과) · 새 시험 15개 수정 전 실패(26/41) → 수정 뒤 41/41 → 추가 42/42 · 메인 재실행 selftest 42/42 · 메인 재현 스크립트 다시: R1 어김 · R2 max-fail · R3 rc 1 · R4 stats-sparse · R5 retry · O1 late 1 · O3 근거 따라 환경/결과 · 새 고정 값(M1 — 리뷰 반영 · 사용자 결정 아님 → 보고): IDENTITY_MEASURE_RATE 150 · STATS_MAX_GAP_S 10 · PC_SAMPLE_MAX_GAP_S 15 · SERVER_SAT_FRAC 0.9 · SEND_LAG_P99_MAX_MS 1000 · K6_CPU_SAT_FRAC 0.9 · K6_REQ_TIMEOUT_S 60 · TIMEOUT_EVIDENCE_FRAC 0.9 · 없앤 값 STALE_AHEAD_TOL_MS · SSE_MISS_MAX · 하네스 커밋 83eee1149 · 설계 §5 · §6 갱신 | 하네스 리뷰 루프 2 |
 
 ## 리뷰 ledger
 
@@ -108,7 +109,7 @@
 | OQ-7 | 7 | opus Q1 · Q3 | — | — | 검증 | 답(정적 Metrics 0 · 측정은 셀마다 Redis 비움) | 정리 |
 | I1 | 8 | opus F1 · 감사 | adr019bytesimpl/SeatMapBytesRedisContentTest.kt:117-152 · :344-346 | 변이 — 상한 검사 제거 시 30s 컨텍스트에서 실패(판별력 확인) · 200ms 컨텍스트의 거짓 통과 · 실패는 전송 시간에 달려 정해진 재현 불가 | 검증 | 채택 — 시험 공백 예외 · 시험 설정 한 줄 | | fixed(194eaeac6) |
 | OQ-8 | 8 | opus OQ1 | build.gradle.kts:68 | 메인 grep 0 | 검증 | 답 | 정리 |
-| K1~K15 | h1 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv1/audit/triage.md) | 실행 7(K1 · K2 · K3 · K4 · K5 · K9 · K10) · 코드로만 7 · 시험 공백 1 | 데이터 · 계약 · 검증 | 채택 — 하네스 루프 1 | open |
+| K1~K15 | h1 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv1/audit/triage.md) | 실행 7(K1 · K2 · K3 · K4 · K5 · K9 · K10) · 코드로만 7 · 시험 공백 1 | 데이터 · 계약 · 검증 | 채택 — 하네스 루프 1 | fixed(83eee1149) |
 
 ## 생략한 검증
 
