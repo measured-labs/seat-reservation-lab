@@ -174,7 +174,7 @@ class SeatMapBytesRedisMalformedTest : SeatMapBytesBase() {
         mixedSeats(300)
         val json = objectsBytes(adapter, view.readDb(s))
         val checks = java.util.concurrent.atomic.AtomicInteger()
-        SeatMapTestHooks.beforeGzipCheck = { if (it == s) checks.incrementAndGet() }
+        SeatMapTestHooks.beforeContentCheck = { if (it == s) checks.incrementAndGet() }
         try {
             // 이 인스턴스가 적재 → 적중 여러 번: 풀지 않는다
             assertContentEquals(json, mapRaw().contentAsByteArray)
@@ -201,7 +201,7 @@ class SeatMapBytesRedisMalformedTest : SeatMapBytesBase() {
             assertEquals(hit1 + 8, requests("redis", "cache"))
             assertEquals(2, checks.get(), "새 값은 다시 한 번")
         } finally {
-            SeatMapTestHooks.beforeGzipCheck = null
+            SeatMapTestHooks.beforeContentCheck = null
         }
     }
 

@@ -130,8 +130,8 @@ class SeatMapBytesEventTest : SeatMapBytesBase() {
             assertEquals(mapOf(a to true), first.get(30, TimeUnit.SECONDS), "멈춘 조회 자신은 읽은 시점의 맵")
         } finally {
             pool.shutdownNow()
+            SeatMapTestHooks.afterDbRead = null
         }
-        SeatMapTestHooks.afterDbRead = null
         assertEquals(mapOf(a to false), sameBothWays(), "옛 바이트가 캐시에 남지 않았다(세대 번호)")
     }
 }
