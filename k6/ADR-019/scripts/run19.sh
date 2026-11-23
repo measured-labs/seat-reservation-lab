@@ -138,8 +138,11 @@ if (( SMOKE )); then
   [[ "$CID" == smoke19-* ]] || { echo "--smoke의 --id는 smoke19-로 시작해야 한다" >&2; exit 2; }
 fi
 [[ -z "$OVER" ]] || (( SMOKE )) || { echo "--over는 --smoke 전용" >&2; exit 2; }
+# 자원 덮어쓰기(RES_ENV19)는 스모크 전용 — 본측정 자원은 plan19 RES만(하네스 리뷰 K3 · M2). 실효 값은 설정 대조(컨테이너 CPU · 메모리 · JVM 옵션)가 다시 본다
+[[ -z "${RES_ENV19:-}" ]] || (( SMOKE )) || { echo "RES_ENV19 덮어쓰기는 --smoke 전용이다(본측정 자원 = plan19 RES · M2)" >&2; exit 2; }
 PLAN_JSON="$(python3 -I "$S19/plan19.py" --render --stage "$STAGE" --cell "$CELL" --rep "$REP" ${CPUS:+--cpus "$CPUS"} ${OVER:+--over "$OVER"})" || exit 2
 (( SMOKE )) && PLAN_JSON="$(jq -c '. + {smoke: true}' <<< "$PLAN_JSON")"
+(( LOCAL )) && PLAN_JSON="$(jq -c '. + {local: true}' <<< "$PLAN_JSON")"   # 설정 대조가 RES_LOCAL과 비교한다(K3)
 P() { jq -r "$1" <<< "$PLAN_JSON"; }
 if (( ! DRY && ! SIM && ! SMOKE )) && [[ "$(P .fixed)" != true ]]; then
   echo "plan19.py FIXED = False — 측정 전 고정 커밋 전이라 실제 실행을 거부한다(--dry-run · --simulate · --smoke만)" >&2; exit 2
@@ -189,6 +192,11 @@ if (( SIM )); then   # campaign19.sh 시험용 — 서버 접속 없음(run18 --
   [[ "$st" == skip ]] || echo "$st" > "$DIR/status"
   echo "$(date -Is) $STAGE $SLOT rep$REP attempt$ATTEMPT ${st} (simulated)" >> "$OUT_ROOT/MATRIX.log"
   exit 0
+fi
+if [[ -n "${K6_PIN_SHA256:-}${K6_PIN_VERSION:-}" ]]; then   # 캠페인이 시작에 고정한 k6(버전 · 바이너리 sha256 — 하네스 리뷰 K7 · ADR-011 · M2)와 대조
+  K6V="$("$K6_BIN" version 2>/dev/null | head -1)"; K6S="$(sha256sum "$(command -v "$K6_BIN")" 2>/dev/null | cut -d' ' -f1)"
+  [[ "$K6S" == "${K6_PIN_SHA256:-}" && "$K6V" == "${K6_PIN_VERSION:-}" ]] \
+    || { echo "k6 바이너리가 캠페인 고정과 다르다 — version '$K6V' · sha256 ${K6S:-없음} ≠ 고정 '${K6_PIN_VERSION:-}' · ${K6_PIN_SHA256:-}" >&2; exit 2; }
 fi
 (( $(date -u +%s) < $(date -u -d 2026-12-31T09:00:00Z +%s) )) || { echo "2026-12-31T09:00Z 이후 — 시드 회차가 측정 중 마감될 수 있다" >&2; exit 2; }
 [[ -s "$IMAGES" ]] || { echo "--images <images.json>(run19.sh --prepare-image) 필수" >&2; exit 2; }
@@ -303,6 +311,8 @@ quiet19() {   # 인자: 표지 — 앱이 밀린 요청을 다 처리할 때까�
     sleep 1
   done
   echo "$(date -Is) quiet $1: $(( $(date +%s) - t0 ))초 · 연속 빠른 응답 $n" >> "$DIR/quiet.log"
+  # 상한에 닿음 = 하네스 무효(하네스 리뷰 K6) — 부하 뒤(load)는 따로 적어 기준을 어긴 과부하 회차에서는 결과로 둔다(summarize19 overload_tolerated)
+  (( n >= 3 )) || hreason "quiet-timeout$([[ "$1" == load ]] && echo -load)"
 }
 app_config19() {   # configprops(seat.seat-map · server · seat.hold · hikari — 비밀 제외) · 컨테이너 자원 · 앱 nofile · JVM이 보는 CPU 수 → app-config.json
   local props containers nofile cpucnt
@@ -346,7 +356,7 @@ quiet19 seed
 seedcheck19 > "$DIR/seed-check.json" 2>>"$DIR/errors.log" < /dev/null || hreason seed-check-failed
 jq -e --argjson n "$SEATS" '.schedules == 1 and .seats == $n and .available == $n and .holds == 0 and .reservations == 0' "$DIR/seed-check.json" > /dev/null 2>&1 || hreason seed-mismatch
 app_config19 2>>"$DIR/errors.log" < /dev/null || { rm -f "$DIR/app-config.json"; hreason app-config-failed; }
-python3 -I "$S19/plan19.py" --config-check "$CELL" "$DIR/app-config.json" --cpus "$APP_CPUS19" > "$DIR/config-check.json" 2>>"$DIR/errors.log" || hreason cond-config-mismatch
+python3 -I "$S19/plan19.py" --config-check "$CELL" "$DIR/app-config.json" --cpus "$APP_CPUS19" $( (( LOCAL )) && echo --local) > "$DIR/config-check.json" 2>>"$DIR/errors.log" || hreason cond-config-mismatch
 
 # ---- 부하 -------------------------------------------------------------------------------------------------------------------------
 POLL_PIDS="$(start_stats19 | xargs)"
@@ -398,8 +408,8 @@ else
   K6_EXIT=$?; K6_T1=$(nowms)
   [[ -n "${FETCH_PID:-}" ]] && { wait "$FETCH_PID"; FETCH_PID=""; }
 fi
-jq -n --argjson t0 "$K6_T0" --argjson t1 "$K6_T1" --argjson rc "$K6_EXIT" --argjson off "$OFF_MS" \
-  '{t0_ms: $t0, t1_ms: $t1, exit: $rc, clock_offset_ms_given: $off}' > "$DIR/k6-window.json"
+jq -n --argjson t0 "$K6_T0" --argjson t1 "$K6_T1" --argjson rc "$K6_EXIT" --argjson off "$OFF_MS" --argjson nc "$(nproc 2>/dev/null || echo null)" \
+  '{t0_ms: $t0, t1_ms: $t1, exit: $rc, clock_offset_ms_given: $off, pc_cpus: $nc}' > "$DIR/k6-window.json"   # pc_cpus = k6 CPU 포화 판정(K12)
 (( K6_EXIT == 0 )) || hreason "k6-exit-$K6_EXIT"
 quiet19 load
 [[ -f "$DIR/rows19.log" ]] && gzip -f "$DIR/rows19.log"

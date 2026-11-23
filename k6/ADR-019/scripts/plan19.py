@@ -8,8 +8,8 @@
     plan19.py --net-bound <셀>                                        → exit 0 + 사유 한 줄 = 네트워크에 막힘(최대 계단만 잰다) · exit 1 = 아님
     plan19.py --order <resource|sse>                                  → "순번 회차 셀" 줄(campaign19.sh order.txt — 자원 계단의 앱 CPU는 캠페인이 계단을 오르며 정한다)
     plan19.py --render --stage <resource|sse|tfind> --cell <셀> --rep k [--cpus c] [--over '<json>']   → 회차 계획 JSON(plan.json)
-    plan19.py --expected-config <셀> [--cpus c]                       → 기대 설정 JSON(configprops 접두어 → 키 → 값 · 앱 CPU)
-    plan19.py --config-check <셀> <app-config.json> [--cpus c]        → {"reasons":[…],"detail":[…]} · exit 0 일치 · 1 불일치 · 2 판정 불가
+    plan19.py --expected-config <셀> [--cpus c] [--local]             → 기대 설정 JSON(configprops 접두어 → 키 → 값 · 앱 CPU · 컨테이너 자원 · JVM 옵션)
+    plan19.py --config-check <셀> <app-config.json> [--cpus c] [--local]   → {"reasons":[…],"detail":[…]} · exit 0 일치 · 1 불일치 · 2 판정 불가
     plan19.py --budget [--json]                                       → 단계별 회차 수(자원 계단은 최소 · 최대) · 예상 시간 · 문제(있으면 exit 1)
     plan19.py --fixed                                                 → exit 0 = 측정 전 고정(FIXED = True) · 1 = 잠정 값(본 캠페인 거부)
 
@@ -66,6 +66,8 @@ RES = {"APP_CPUS": "4", "DB_CPUS": "4", "APP_MEM": "4g", "APP_JVM_OPTS": "-XX:+U
        "REDIS_CPUS": "1", "REDIS_MEM": "1g"}
 # 로컬 검증(run19.sh --local) 전용 — PC 메모리를 덜 잡는다(측정에는 쓰지 않는다)
 RES_LOCAL = dict(RES, PG_TMPFS_SIZE="2g", DB_MEM="4g")
+# 앱 JAVA_TOOL_OPTIONS = ADR-009 compose.yml의 조립(APP_JVM_OPTS … OPTS4 + 아래 꼬리) — 실효 설정 대조(K3)가 이 값과 컨테이너 env를 비교한다
+APP_JVM_TAIL = "-XX:MaxRAMPercentage=75 -Xlog:async -Xlog:gc*,safepoint:file=/dev/shm/gc.log:time,uptime,level,tags:filecount=0"
 
 # ---- 자원 계단(재합의 3 — Q/A 24 · 27 · 하네스 설계 §4) -------------------------------------------------------------------------------
 CPU_STEPS = [1, 2, 4, 8, 10]           # 고정(2026-11-24). 앱 CPU 계단(코어 · 오름차순 · 정수) · 마지막 = 최대 계단(모든 방식이 잰다)
@@ -80,6 +82,8 @@ RES_WARM_S = 10                        # 고정(2026-11-24) — resource 회차 
 IDENTITY_NET_RATE = 170                # 1Gbps(125MB/s) ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인 · .164 스모크 본문 701,7xx바이트) —
                                        # T가 넘으면(T × 응답 크기 > 1Gbps) identity 셀은 '네트워크에 막힘': 최대 계단만 재고 계단을 오르지 않는다 · D 추정 · 후보 제외(Q/A 31)
 IDENTITY_BODY_MB = 0.7                 # 사유 문구용(비압축 본문 크기 — 판정은 IDENTITY_NET_RATE 하나로)
+IDENTITY_MEASURE_RATE = 150            # 고정(2026-11-24 · 하네스 리뷰 루프 1 — Q/A 32 사용자 결정). 네트워크에 막힌(identity) 셀을 최대 계단에서 재는 조회 도착률(/s) —
+                                       # 1Gbps 아래(150 × 0.7MB ≈ 105MB/s < 125MB/s · 상주 서비스 회선을 꽉 채우지 않게). 표에는 'T에서는 네트워크에 막힘(계산)'과 나눠 적는다
 
 # ---- T 찾기(dry-run 도구 — Q/A 25 · 앞의 벽 찾기 도구) ---------------------------------------------------------------------------------
 TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — T 500 근거) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
@@ -101,7 +105,6 @@ PICK_TOP_K = 20                        # 고정(2026-11-24) — 고르는 사용
 RELEASE_FRAC = 0.5                     # 고정(2026-11-24) — 선점 성공 뒤 해제하는 비율(나머지는 그대로 둔다)
 RELEASE_DELAY_S = (1.0, 3.0)           # 고정(2026-11-24) — 해제까지 ~ U초
 STALE_SAMPLE_EVERY = 20                # 고정(2026-11-24) — 화면 나이 표본률: 보는 사용자 응답 N개마다 1개(반복 번호 mod N == 0 — 결정적)
-STALE_AHEAD_TOL_MS = 1000.0            # 고정(2026-11-24) — 표본이 쓰기 응답보다 앞서 바뀐 값을 보인 경우(쓰기 응답 시각 > 커밋) 이만큼은 '앞섬'으로 허용(늦음으로 세지 않음)
 SAMPLE_MISSING_MAX = 0.05              # 고정(2026-11-24) — 표본 누락 비율 상한(계획 표본 대비) — 넘으면 하네스 무효
 DECODE_SAMPLES = 5                     # 고정(2026-11-24) — resource 회차마다 저장하는 실제 응답 바이트 수(curl 원본)
 DECODE_REPEAT = 50                     # 고정(2026-11-24) — decode19.py 반복 측정 횟수(표본마다)
@@ -111,11 +114,20 @@ SSE_OPEN_TIMEOUT_S = 120               # 고정(2026-11-24) — 모든 연결의
 SSE_WRITE_RATE = 2                     # 고정(2026-11-24) — SSE 회차의 저속 쓰기 도착률(/s · 고르는 사용자와 같은 흐름)
 SSE_WRITE_S = 60                       # 고정(2026-11-24) — 저속 쓰기 길이(초)
 SSE_SETTLE_S = 5                       # 고정(2026-11-24) — 쓰기 끝 뒤 마지막 change를 기다리는 시간
-SSE_MISS_MAX = 0.05                    # 고정(2026-11-24) — 받지 못한 변경 비율 상한(넘으면 하네스 무효 — 합쳐진 변경은 제외)
 WARMUP = {"rate": 50, "s": 20, "w": 5}  # 고정(2026-11-24) — 예열(시드 전 · 조회 50/s · 쓰기 5/s · 20초)
 PC_MEM_RUN_MIN_KB = 4 * 1024 * 1024    # ADR-014 plan14 그대로
 CONSISTENCY_GRACE_S = 20               # /internal/consistency?graceSeconds — 배치 주기 × 2
-STATS_S = 1                            # docker stats 표본 주기(초 — 설계 §3)
+STATS_S = 1                            # docker stats 표본 주기(초 — 설계 §3 · 실제 간격은 원격 docker stats 한 번이 2~3초라 약 3.3~4.3초 — 스모크 실측)
+# 표본 덮개 · 원인 근거(고정(2026-11-24 · 하네스 리뷰 루프 1) — 판정표 K4 · K10 · K12. 결과를 본 뒤 바꾸지 않는다)
+STATS_MAX_GAP_S = 10                   # K4 — 판정 구간(계단마다 · sse는 쓰기 창)에서 app · db · redis docker stats 표본 사이 최대 간격(구간 앞뒤 끝 포함). 넘거나 표본 0 = 하네스 무효(stats-sparse)
+                                       #   스모크 실측 최대 4.3초(smoke19-164b)의 약 2.3배
+PC_SAMPLE_MAX_GAP_S = 15               # K4 — 부하 창에서 PC 표본(5초 주기) 사이 최대 간격(앞뒤 끝 포함). 넘거나 표본 0 = 하네스 무효(pc-sample-sparse)
+SERVER_SAT_FRAC = 0.9                  # K10 — 판정 표본 0 + 연결 실패 계단의 '서버 쪽 근거' = 그 판정 구간 앱 CPU 평균 ≥ 이 비율 × 앱 CPU 계단 c(있으면 결과 · 없으면 환경 무효)
+SEND_LAG_P99_MAX_MS = 1000.0           # K12 — 송신 지연(실제 송신 − 예정 송신(시나리오 시작 + 반복 번호 ÷ 도착률)) p99 상한. 서버가 버틴 계단에서 넘으면 환경 무효(k6-send-lag)
+K6_REQ_TIMEOUT_S = 60                  # 고정(2026-11-24 · 하네스 리뷰 루프 1) — k6 요청 시간 상한(초 · k6 기본값과 같은 값을 map19가 요청마다 명시)
+TIMEOUT_EVIDENCE_FRAC = 0.9            # 고정(2026-11-24 · 하네스 리뷰 루프 1 — 메인 판정) — 상태 0 요청 중 걸린 시간 ≥ 이 비율 × 요청 시간 상한 = 시간 초과(서버가 답하지 않음)
+                                       #   = 서버 쪽 근거(그 계단의 실패는 결과) · 바로 끝난 상태 0(연결 거부 · 리셋)만 환경 무효 후보(k6-conn-error)
+K6_CPU_SAT_FRAC = 0.9                  # K12 — 부하 창 k6 프로세스 CPU(ps pcpu — 수명 평균이라 순간값보다 작다) 최대 ≥ 이 비율 × PC 코어 수 × 100% = 환경 무효(k6-cpu-saturated)
 
 # ---- 하네스 상수 -----------------------------------------------------------------------------------------------------------------
 USER_BASE = {"warmup": 9_000_000, "tfind": 1_000_000, "resource": 3_000_000, "sse": 5_000_000}
@@ -148,8 +160,8 @@ def net_bound(cell, rate=None):
 
 def net_bound_reason(rate=None):
     r = T_RATE if rate is None else rate
-    return (f"네트워크에 막힘 — 압축 없는 응답: T {r:g}/s × 약 {IDENTITY_BODY_MB:g}MB ≈ {r * IDENTITY_BODY_MB:g}MB/s > 1Gbps(125MB/s · 한도 약 {IDENTITY_NET_RATE}/s) "
-            f"· 최대 계단만 잼(계단 오르기 안 함) · D 추정 · 후보 제외")
+    return (f"네트워크에 막힘 — 압축 없는 응답: T {r:g}/s × 약 {IDENTITY_BODY_MB:g}MB ≈ {r * IDENTITY_BODY_MB:g}MB/s > 1Gbps(125MB/s · 한도 약 {IDENTITY_NET_RATE}/s · 계산) "
+            f"· 최대 계단에서 회선 아래 {IDENTITY_MEASURE_RATE}/s로만 잼(Q/A 32 — 계단 오르기 안 함) · D 추정 · 후보 제외")
 
 
 def ladder_of(cell, ladder=None):
@@ -229,7 +241,20 @@ def app_env(cell):
             "TOMCAT_MAX_CONNECTIONS": str(TOMCAT_MAX_CONNECTIONS)}
 
 
-def expected_config(cell, cpus=None):
+def _bytes(v):
+    """compose 메모리 값('4g' · '512m') → 바이트(docker inspect HostConfig.Memory와 같은 단위)."""
+    v = str(v).strip().lower()
+    mult = {"k": 2 ** 10, "m": 2 ** 20, "g": 2 ** 30}.get(v[-1:])
+    return int(float(v[:-1]) * mult) if mult else int(v)
+
+
+def expected_jvm(res=None):
+    """앱 JAVA_TOOL_OPTIONS 기대 값(ADR-009 compose.yml 조립 — 빈 APP_JVM_OPTS*는 건너뜀)."""
+    res = res or RES
+    return " ".join([res[k] for k in ("APP_JVM_OPTS", "APP_JVM_OPTS2", "APP_JVM_OPTS3", "APP_JVM_OPTS4") if res.get(k)] + [APP_JVM_TAIL])
+
+
+def expected_config(cell, cpus=None, local=False):
     c, push = base_of(cell)
     out = {
         "seat.seat-map": {"mode": c["mode"].upper(), "ttl": f"PT{c['ttl_s']}S", "cacheForm": c["cache_form"].upper(),
@@ -243,6 +268,12 @@ def expected_config(cell, cpus=None):
     if cpus is not None:
         # 앱 CPU 실효 값: 컨테이너 NanoCpus(docker inspect) = c × 10⁹ · JVM이 보는 CPU 수(지표 system.cpu.count) = ⌈c⌉
         out["app_cpus"] = {"nano_cpus": int(round(float(cpus) * 1e9)), "system_cpu_count": math.ceil(float(cpus))}
+        # K3 — 앱 · DB · Redis 컨테이너 CPU(NanoCpus) · 메모리(바이트)와 앱 JVM 옵션(M2 — 셀 사이에 다른 것은 앱 CPU 수뿐). 로컬 검증은 RES_LOCAL
+        res = RES_LOCAL if local else RES
+        out["containers"] = {"app": {"cpu": out["app_cpus"]["nano_cpus"], "mem": _bytes(res["APP_MEM"])},
+                             "db": {"cpu": int(round(float(res["DB_CPUS"]) * 1e9)), "mem": _bytes(res["DB_MEM"])},
+                             "redis": {"cpu": int(round(float(res["REDIS_CPUS"]) * 1e9)), "mem": _bytes(res["REDIS_MEM"])}}
+        out["jvm"] = expected_jvm(res)
     return out
 
 
@@ -256,18 +287,19 @@ def _get(props, prefix, dotted):
     return None
 
 
-def config_check(cell, cfg, cpus=None):
-    """app-config.json(dict — configprops · containers · system_cpu_count · encoding_probe) ↔ 기대 설정.
+def config_check(cell, cfg, cpus=None, local=False):
+    """app-config.json(dict — configprops · containers · system_cpu_count · java_tool_options · encoding_probe) ↔ 기대 설정.
+    cpus를 주면 앱 CPU 실효 값 · 앱 · DB · Redis 컨테이너 CPU · 메모리 · 앱 JVM 옵션도 대조한다(K3 — local = 로컬 검증 자원 RES_LOCAL).
     사유 cond-config-mismatch(값 다름) · cond-config-missing(파일 없음 · 깨짐)."""
     try:
-        want = expected_config(cell, cpus)
+        want = expected_config(cell, cpus, local)
     except SystemExit as e:
         return 2, {"reasons": ["cond-config-missing"], "detail": [str(e)]}
     if not isinstance(cfg, dict) or not isinstance(cfg.get("configprops"), list):
         return 2, {"reasons": ["cond-config-missing"], "detail": ["app-config.json 없음·깨짐"]}
     props, detail, notes = cfg["configprops"], [], []
     for prefix, kv in want.items():
-        if prefix == "app_cpus":
+        if prefix in ("app_cpus", "containers", "jvm"):
             continue
         for key, w in kv.items():
             got = _get(props, prefix, key)
@@ -286,6 +318,18 @@ def config_check(cell, cfg, cpus=None):
         got_cnt = cfg.get("system_cpu_count")
         if got_cnt != want["app_cpus"]["system_cpu_count"]:
             detail.append(f"system.cpu.count: 기대 {want['app_cpus']['system_cpu_count']} · 실제 {got_cnt!r}")
+        conts = [k for k in (cfg.get("containers") or []) if isinstance(k, dict)]
+        for role, w in want["containers"].items():
+            got = [k for k in conts if str(k.get("name", "")).endswith(f"-{role}-1")]
+            got = got[0] if len(got) == 1 else {}
+            for key, label in (("cpu", "NanoCpus"), ("mem", "Memory")):
+                if role == "app" and key == "cpu":
+                    continue   # 위 app NanoCpus에서 대조
+                if got.get(key) != w[key]:
+                    detail.append(f"{role} {label}: 기대 {w[key]} · 실제 {got.get(key)!r}(컨테이너 {'있음' if got else '없음 · 여럿'})")
+        jto = [x[len("JAVA_TOOL_OPTIONS="):] for x in (cfg.get("java_tool_options") or []) if isinstance(x, str) and x.startswith("JAVA_TOOL_OPTIONS=")]
+        if jto != [want["jvm"]]:
+            detail.append(f"JAVA_TOOL_OPTIONS: 기대 {want['jvm']!r} · 실제 {jto!r}")
     want_enc = expected_encoding(cell)
     probe = cfg.get("encoding_probe")
     if not isinstance(probe, dict):
@@ -337,7 +381,8 @@ def render(stage, cell, rep, cpus=None, over=None):
         step_s, warm_s = float(over.get("stepS", STEP_S)), float(over.get("stepWarmS", STEP_WARM_S))
         sample_every = 0
     elif stage == "resource":
-        steps = [float(over.get("rate", T_RATE))]
+        # 네트워크에 막힌(identity) 셀은 회선 아래 IDENTITY_MEASURE_RATE로 잰다(Q/A 32 — 최대 계단만 · 표에 'T에서는 네트워크에 막힘(계산)')
+        steps = [float(over.get("rate", IDENTITY_MEASURE_RATE if net_bound(cell) else T_RATE))]
         step_s, warm_s = float(over.get("resS", RES_S)), float(over.get("resWarmS", RES_WARM_S))
         sample_every = int(over.get("sampleEvery", STALE_SAMPLE_EVERY))
     else:
@@ -352,7 +397,8 @@ def render(stage, cell, rep, cpus=None, over=None):
              "STEP_WARM_S": f"{warm_s:g}", "W_RATE": f"{w:g}", "THINK_MIN_S": f"{THINK_S[0]:g}", "THINK_MAX_S": f"{THINK_S[1]:g}",
              "PICK_TOP_K": str(PICK_TOP_K), "RELEASE_FRAC": f"{RELEASE_FRAC:g}", "REL_MIN_S": f"{RELEASE_DELAY_S[0]:g}",
              "REL_MAX_S": f"{RELEASE_DELAY_S[1]:g}", "SAMPLE_EVERY": str(sample_every), "USER_BASE": str(USER_BASE[stage]),
-             "SEED": SEED, "GRACE_S": str(GRACE_S)}
+             "SEED": SEED, "GRACE_S": str(GRACE_S), "REQ_TIMEOUT_S": str(K6_REQ_TIMEOUT_S),
+             "TMO_EVIDENCE_MS": f"{K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC:g}"}
     vus = {}
     for i, r in enumerate(steps):
         vus[f"view{i}"] = _vus(r, 1.0)   # 고정(2026-11-24) — 응답 1초 가정(넘으면 maxVUs까지 늘고 그 위는 보내지 못한 반복 = 오류율)
@@ -364,7 +410,7 @@ def render(stage, cell, rep, cpus=None, over=None):
     if stage == "sse":
         n = int(over.get("sseConns", int(cell[3:])))
         rate = float(over.get("sseOpenRate", SSE_OPEN_RATE))
-        sse = {"conns": n, "open_rate": rate, "open_timeout_s": SSE_OPEN_TIMEOUT_S, "write_s": step_s, "settle_s": SSE_SETTLE_S, "miss_max": SSE_MISS_MAX}
+        sse = {"conns": n, "open_rate": rate, "open_timeout_s": SSE_OPEN_TIMEOUT_S, "write_s": step_s, "settle_s": SSE_SETTLE_S}
         est = n / rate + step_s + SSE_SETTLE_S + 20
     else:
         est = load_s + GRACE_S
@@ -378,8 +424,11 @@ def render(stage, cell, rep, cpus=None, over=None):
         "steps": steps, "step_s": step_s, "warm_s": warm_s, "w_rate": w, "load_s": load_s, "planned": planned,
         "sample_every": sample_every, "decode": {"samples": int(over.get("decodeSamples", DECODE_SAMPLES)) if stage == "resource" else 0, "repeat": DECODE_REPEAT},
         "judge": {"map_p99_limit_ms": MAP_P99_LIMIT_MS, "hold_p99_limit_ms": HOLD_P99_LIMIT_MS, "err_rate_max": ERR_RATE_MAX,
-                  "sample_missing_max": SAMPLE_MISSING_MAX, "stale_ahead_tol_ms": STALE_AHEAD_TOL_MS, "pc_mem_run_min_kb": PC_MEM_RUN_MIN_KB,
-                  "identity_net_rate": IDENTITY_NET_RATE, "t_rate": T_RATE, "d_rate": D_RATE},
+                  "sample_missing_max": SAMPLE_MISSING_MAX, "pc_mem_run_min_kb": PC_MEM_RUN_MIN_KB,
+                  "identity_net_rate": IDENTITY_NET_RATE, "identity_measure_rate": IDENTITY_MEASURE_RATE, "t_rate": T_RATE, "d_rate": D_RATE,
+                  "stats_max_gap_s": STATS_MAX_GAP_S, "pc_sample_max_gap_s": PC_SAMPLE_MAX_GAP_S, "server_sat_frac": SERVER_SAT_FRAC,
+                  "send_lag_p99_max_ms": SEND_LAG_P99_MAX_MS, "k6_cpu_sat_frac": K6_CPU_SAT_FRAC,
+                  "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000},
         "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S,
         "k6": {"script": "k6/ADR-019/scenarios/map19.js", "env": k6env, "est_s": round(est)},
         "order": {"seq": next((q for q, rr, cc in order(stage) if (rr, cc) == (rep, cell)), None) if stage in CAMPAIGN_STAGES else None},
@@ -406,7 +455,7 @@ def budget():
         one = est = t = 0
         problems.append(f"회차 렌더 실패: {e}")
     out["resource"] = {"slots": slots, "runs_min": lo, "runs_max": hi, "est_hours_min": round(lo * one / 3600, 2), "est_hours_max": round(hi * one / 3600, 2),
-                       "net_bound_cells": nb, "net_bound_slots": nb_slots, "t_rate": T_RATE, "d_rate": D_RATE}
+                       "net_bound_cells": nb, "net_bound_slots": nb_slots, "identity_measure_rate": IDENTITY_MEASURE_RATE, "t_rate": T_RATE, "d_rate": D_RATE}
     out["sse"] = {"runs": len(order("sse")), "est_hours": round(est / 3600, 2)}
     out["tfind"] = {"runs": 1, "est_hours": round(t / 3600, 2), "note": "dry-run 도구(캠페인 밖)"}
     if len(CELLS) != 17 or len({c["name"] for c in CELLS}) != 17:
@@ -421,6 +470,8 @@ def budget():
         problems.append(f"필요 부하 D {D_RATE} < 직접 재는 T {T_RATE}")
     if net_bound(TFIND_CELL) or any(net_bound(c["name"]) for c in CELLS if c["transfer"] != "identity"):
         problems.append("압축(gzip) 셀이 네트워크에 막힘으로 판정됨")
+    if nb and not 0 < IDENTITY_MEASURE_RATE < IDENTITY_NET_RATE:
+        problems.append(f"IDENTITY_MEASURE_RATE {IDENTITY_MEASURE_RATE}/s가 회선 한도 {IDENTITY_NET_RATE}/s 아래가 아니다(Q/A 32)")
     if not RES_S + GRACE_S < HOLD_TTL_S - 30:
         problems.append(f"자원 계단 부하 {RES_S}초 ≥ 홀드 TTL − 30초(가정 2)")
     tf_load = STEP_S * len(TFIND_STEPS)
@@ -469,15 +520,17 @@ def main(argv):
             out["over"] = over
         print(json.dumps(out, ensure_ascii=False))
         return 0
-    if a[:1] == ["--expected-config"] and len(a) in (2, 4):
-        print(json.dumps(expected_config(a[1], a[3] if len(a) == 4 and a[2] == "--cpus" else None), ensure_ascii=False))
+    local = "--local" in a
+    b = [x for x in a if x != "--local"]
+    if b[:1] == ["--expected-config"] and len(b) in (2, 4):
+        print(json.dumps(expected_config(b[1], b[3] if len(b) == 4 and b[2] == "--cpus" else None, local), ensure_ascii=False))
         return 0
-    if a[:1] == ["--config-check"] and len(a) in (3, 5):
+    if b[:1] == ["--config-check"] and len(b) in (3, 5):
         try:
-            cfg = json.loads(Path(a[2]).read_text())
+            cfg = json.loads(Path(b[2]).read_text())
         except (OSError, ValueError):
             cfg = None
-        rc, out = config_check(a[1], cfg, a[4] if len(a) == 5 and a[3] == "--cpus" else None)
+        rc, out = config_check(b[1], cfg, b[4] if len(b) == 5 and b[3] == "--cpus" else None, local)
         print(json.dumps(out, ensure_ascii=False))
         return rc
     if a[:1] == ["--budget"]:
@@ -489,7 +542,7 @@ def main(argv):
             print(f"resource: 자리 {r['slots']}(17방식 × {REPS}회) · 회차 {r['runs_min']}~{r['runs_max']}(앱 CPU 계단 {CPU_STEPS} — 통과하면 위를 건너뜀 · 최대 계단은 모두) · "
                   f"예상 {r['est_hours_min']}~{r['est_hours_max']}시간 · T {T_RATE}/s · D {D_RATE}/s(D 추정 필요 코어 = c(T) × D ÷ T — 선형 추정)")
             if r["net_bound_cells"]:
-                print(f"  네트워크에 막힘(최대 계단 {cpu_max()}만 · 계단 오르기 안 함): {len(r['net_bound_cells'])}방식 × {REPS}회 = 자리 {r['net_bound_slots']} — "
+                print(f"  네트워크에 막힘(최대 계단 {cpu_max()}만 · 조회 {IDENTITY_MEASURE_RATE}/s로 잼 · 계단 오르기 안 함): {len(r['net_bound_cells'])}방식 × {REPS}회 = 자리 {r['net_bound_slots']} — "
                       f"{' · '.join(r['net_bound_cells'])} · {net_bound_reason()}")
             print(f"sse: 회차 {b['stages']['sse']['runs']} · 예상 {b['stages']['sse']['est_hours']}시간")
             print(f"tfind(dry-run 도구): 1벌 예상 {b['stages']['tfind']['est_hours']}시간")

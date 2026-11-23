@@ -123,6 +123,10 @@ if (( ! SIMU )); then
   cond_lines > "$COND_TMP"; crc=$?; cat "$COND_TMP" >&2
   (( crc == 0 )) || { echo "시작 조건 미충족 — 시작하지 않는다" >&2; rm -f "$COND_TMP"; exit 1; }
 elif (( ! C19_WT )) && [[ -n "$C19_DIRTY" ]]; then echo "simulate: 하네스 dirty($C19_DIRTY) — --worktree로" >&2; rm -f "$COND_TMP"; exit 2; fi
+# k6 고정(하네스 리뷰 K7 · ADR-011 · M2): 캠페인 시작에 버전 · 바이너리 sha256을 plan.json에 적고 재개 · 회차마다 대조한다(다르면 멈춤)
+k6_now() { K6V_NOW="$("$K6_BIN" version 2>/dev/null | head -1)"; K6S_NOW="$(sha256sum "$(command -v "$K6_BIN" 2>/dev/null)" 2>/dev/null | cut -d' ' -f1)"; }
+k6_now
+(( SIMU )) || [[ "$K6S_NOW" =~ ^[0-9a-f]{64}$ && -n "$K6V_NOW" ]] || { echo "k6 바이너리($K6_BIN)의 버전 · sha256을 읽지 못함" >&2; exit 2; }
 mkdir -p "$ROOT"
 if [[ -s "$ROOT/order.txt" ]]; then
   [[ "$(cat "$ROOT/order.txt")" == "$ORDER" ]] || { echo "이어서: order.txt가 다시 계산한 순서와 다르다" >&2; exit 2; }
@@ -130,28 +134,38 @@ if [[ -s "$ROOT/order.txt" ]]; then
   [[ "$(jq -r .harness_hash "$ROOT/plan.json")" == "$C19_HHASH" ]] || { echo "이어서: 동결본 해시가 계획과 다르다" >&2; exit 2; }
   [[ "$(jq -r '.ladder // ""' "$ROOT/plan.json")" == "$LADDER" ]] || { echo "이어서: 앱 CPU 계단이 계획과 다르다" >&2; exit 2; }
   (( SIMU )) || cmp -s "$IMAGES" "$ROOT/images.json" || { echo "이어서: images.json이 계획과 다르다" >&2; exit 2; }
+  [[ "$(jq -r '.k6_version // ""' "$ROOT/plan.json")" == "$K6V_NOW" && "$(jq -r '.k6_sha256 // ""' "$ROOT/plan.json")" == "$K6S_NOW" ]] \
+    || { echo "이어서: k6 바이너리가 캠페인 시작과 다르다 — 지금 '$K6V_NOW' · ${K6S_NOW:-없음} ≠ 시작 '$(jq -r '.k6_version // ""' "$ROOT/plan.json")' · $(jq -r '.k6_sha256 // ""' "$ROOT/plan.json")" >&2; exit 2; }
 else
   echo "$ORDER" > "$ROOT/order.txt"
   (( SIMU )) || { cp "$IMAGES" "$ROOT/images.json"; cp "$START" "$ROOT/start-conditions.json"; }
   jq -n --arg sha "$SHA" --arg st "$STAGE" --arg k6 "$K6_BIN" --arg at "$(date -Is)" --arg hh "$C19_HHASH" --argjson bud "$BUDJ" --argjson sim "$SIMU" --arg lad "$LADDER" \
-    '{sha: $sha, stage: $st, k6_bin: $k6, created: $at, harness_hash: $hh, fixed: $bud.fixed, budget: $bud.stages[$st], ladder: $lad, simulate: ($sim == 1)}' > "$ROOT/plan.json"
+        --arg k6v "$K6V_NOW" --arg k6s "$K6S_NOW" \
+    '{sha: $sha, stage: $st, k6_bin: $k6, k6_version: $k6v, k6_sha256: $k6s, created: $at, harness_hash: $hh, fixed: $bud.fixed, budget: $bud.stages[$st], ladder: $lad,
+      simulate: ($sim == 1)}' > "$ROOT/plan.json"
 fi
 [[ -s "$COND_TMP" ]] && cp "$COND_TMP" "$ROOT/start-conditions.log"; rm -f "$COND_TMP"
 LOG="$ROOT/CAMPAIGN.log"
 RUN_MODE=(); (( SIMU )) && RUN_MODE=(--simulate) && (( C19_WT )) && RUN_MODE+=(--worktree)
-# 분류(summarize19.kind_of와 같은 규칙): defect:* = 결함 · invalid 중 k6-conn-error · pc-mem-low · pc-link-down이 하나라도 있으면 env · 그 밖 무효와 status 없는 시도는 harness · ok는 valid
+# 분류(summarize19.kind_of와 같은 규칙): defect:* = 결함 · invalid 중 환경 사유(k6-conn-error · pc-mem-low · pc-link-down · k6-send-lag · k6-cpu-saturated ·
+#   sse-conn-error)가 하나라도 있으면 env · 그 밖 무효와 status 없는 시도는 harness · ok는 valid
 kind_of() {
   case "$1" in "") echo harness; return ;; defect:*) echo defect; return ;; invalid:*) ;; *) echo valid; return ;; esac
   local r rs; IFS=, read -ra rs <<< "${1#invalid:}"
-  for r in "${rs[@]}"; do case "$r" in pc-link-down|pc-mem-low|k6-conn-error) echo env; return ;; esac; done
+  for r in "${rs[@]}"; do case "$r" in pc-link-down|pc-mem-low|k6-conn-error|k6-send-lag|k6-cpu-saturated|sse-conn-error) echo env; return ;; esac; done
   echo harness
 }
 attempts_of() { local d="$ROOT/$2/rep$1" n; for n in $(ls -d "$d".attempt* 2>/dev/null | sed 's/.*\.attempt//' | sort -n); do cat "$d.attempt$n/status" 2>/dev/null || echo; done; [[ -d "$d" ]] && { cat "$d/status" 2>/dev/null || echo; }; }
 final_down() { (( SIMU )) && return 0; REPO_ROOT="$REPO" bash "$SRC/run19.sh" --down --sha "$SHA" < /dev/null >> "$ROOT/runner.log" 2>&1 || echo "$(date -Is) 끝 내리기 실패 — 서버 확인" | tee -a "$LOG" >&2; }
+K6_PIN_VERSION="$(jq -r '.k6_version // ""' "$ROOT/plan.json")" K6_PIN_SHA256="$(jq -r '.k6_sha256 // ""' "$ROOT/plan.json")"
 run_one() {   # 인자: rep cell attempt [cpus] — 자리 = cell(sse) · cell/c<cpus>(resource)
   local slot="$2"; [[ -n "${4:-}" ]] && slot="$2/c$4"
+  k6_now
+  [[ "$K6V_NOW" == "$K6_PIN_VERSION" && "$K6S_NOW" == "$K6_PIN_SHA256" ]] \
+    || { echo "멈춤: rep$1 $slot 앞 — k6 바이너리가 캠페인 시작과 다르다('$K6V_NOW' · ${K6S_NOW:-없음})" | tee -a "$LOG" >&2; final_down; exit 2; }
   echo "$(date -Is) RUN rep$1 $slot attempt$3" >> "$LOG"
   CAMPAIGN19=1 CAMPAIGN19_WORKTREE="$C19_WT" HARNESS_HASH19="$C19_HHASH" REPO_ROOT="$REPO" ADR19_DIR="$ADR19" SIM_PLAN="$SIM_PLAN_F" \
+    K6_PIN_VERSION="$K6_PIN_VERSION" K6_PIN_SHA256="$K6_PIN_SHA256" \
     bash "$SRC/run19.sh" --sha "$SHA" --images "${IMAGES:-/dev/null}" --stage "$STAGE" --cell "$2" --rep "$1" --id "$CID" --attempt "$3" \
     ${4:+--cpus "$4"} --k6-bin "$K6_BIN" --results-root "$(dirname "$(dirname "$ROOT")")" "${RUN_MODE[@]}" < /dev/null >> "$ROOT/runner.log" 2>&1
   local st; st="$(st_of "$1" "$slot")"

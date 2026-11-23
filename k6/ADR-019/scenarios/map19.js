@@ -42,6 +42,8 @@ const SAMPLE_EVERY = N('SAMPLE_EVERY');
 const USER_BASE = N('USER_BASE');
 const SEED = E('SEED');
 const GRACE_S = N('GRACE_S');
+const REQ_TIMEOUT_S = N('REQ_TIMEOUT_S');      // 요청 시간 상한(plan19 K6_REQ_TIMEOUT_S — 요청마다 명시)
+const TMO_MS = N('TMO_EVIDENCE_MS');           // 상태 0 중 이만큼 걸린 것 = 시간 초과(서버 쪽 근거 — view_tmo_<i>)
 const VIEW_VUS = E('VIEW_VUS') === '' ? [] : E('VIEW_VUS').split(',').map((x) => x.split(':').map(Number));
 const PICK_VUS = E('PICK_VUS').split(':').map(Number);
 if (!['resource', 'tfind', 'sse', 'warmup'].includes(STAGE)) throw new Error(`STAGE ${STAGE}`);
@@ -53,11 +55,11 @@ const srvNow = () => Date.now() + OFF;
 const MAP_URL = `${BASE_URL}/api/schedules/${SCHEDULE}/seats`;
 const MAP_HEADERS = GZIP ? { 'Accept-Encoding': 'gzip' } : {};
 
-// 계단별 지표(INTERFACE §3.1) — 판정 표본은 계단 시작 + STEP_WARM_S 뒤에 보낸 요청만(view_ms) · 수는 모두(view_n · 분류)
+// 계단별 지표(INTERFACE §3.1) — 판정 표본은 계단 시작 + STEP_WARM_S 뒤에 보낸 요청만(view_ms — 보낸 시각 기준 · 하네스 리뷰 K13) · 수는 모두(view_n · 분류)
 const M = STEPS.map((_, i) => ({
   ms: new Trend(`view_ms_${i}`, true), ttfb: new Trend(`view_ttfb_${i}`, true), cl: new Trend(`view_cl_${i}`),
   n: new Counter(`view_n_${i}`), ok: new Counter(`view_ok_${i}`), s5: new Counter(`view_5xx_${i}`), conn: new Counter(`view_conn_${i}`),
-  oth: new Counter(`view_oth_${i}`), judged: new Counter(`view_judged_${i}`), gz: new Counter(`view_gzip_${i}`),
+  oth: new Counter(`view_oth_${i}`), tmo: new Counter(`view_tmo_${i}`), judged: new Counter(`view_judged_${i}`), gz: new Counter(`view_gzip_${i}`),
 }));
 const pickMapMs = new Trend('pick_map_ms', true);
 
@@ -101,8 +103,9 @@ export function view() {
   const m = M[i];
   const it = exec.scenario.iterationInTest;
   const sample = SAMPLE_EVERY > 0 && it % SAMPLE_EVERY === 0;
-  const t0 = srvNow();
-  const res = http.get(MAP_URL, { headers: MAP_HEADERS, responseType: sample ? 'text' : 'none', tags: { name: 'map' } });
+  const tSend = Date.now();
+  const t0 = tSend + OFF;
+  const res = http.get(MAP_URL, { headers: MAP_HEADERS, responseType: sample ? 'text' : 'none', timeout: `${REQ_TIMEOUT_S}s`, tags: { name: 'map' } });
   const t1 = srvNow();
   m.n.add(1);
   const ce = hdr(res, 'content-encoding');
@@ -111,16 +114,20 @@ export function view() {
     m.ok.add(1);
     if (ce === 'gzip') m.gz.add(1);
     if (clh !== null) m.cl.add(Number(clh));
-    if (Date.now() - exec.scenario.startTime >= WARM_MS) {
+    if (tSend - exec.scenario.startTime >= WARM_MS) {
       m.ms.add(res.timings.duration);
       m.ttfb.add(res.timings.waiting);
       m.judged.add(1);
     }
-  } else if (res.status === 0) m.conn.add(1);
+  } else if (res.status === 0) {
+    m.conn.add(1);
+    if (Date.now() - tSend >= TMO_MS) m.tmo.add(1);
+  }
   else if (res.status >= 500) m.s5.add(1);
   else m.oth.add(1);
   if (sample) {
-    const row = { k: 'v', st: i, it, t0, t1, s: res.status, ce, cl: clh === null ? null : Number(clh), n: null, sold: null };
+    // ss = 시나리오 시작(서버 ms) — 예정 송신 = ss + it ÷ 도착률(송신 지연 · 하네스 리뷰 K12)
+    const row = { k: 'v', st: i, it, ss: exec.scenario.startTime + OFF, t0, t1, s: res.status, ce, cl: clh === null ? null : Number(clh), n: null, sold: null };
     if (res.status === 200) {
       try {
         const seats = JSON.parse(res.body);
@@ -146,7 +153,7 @@ export function pick() {
   const relDelay = REL[0] + r() * (REL[1] - REL[0]);
   const user = USER_BASE + it;
   const m0 = srvNow();
-  const res = http.get(MAP_URL, { headers: MAP_HEADERS, responseType: 'text', tags: { name: 'pick_map' } });
+  const res = http.get(MAP_URL, { headers: MAP_HEADERS, responseType: 'text', timeout: `${REQ_TIMEOUT_S}s`, tags: { name: 'pick_map' } });
   const m1 = srvNow();
   pickMapMs.add(res.timings.duration);
   let cand = [];
@@ -165,14 +172,14 @@ export function pick() {
       cand = [];
     }
   }
-  log({ k: 'm', st: stepOf(Date.now()), it, u: user, t0: m0, t1: m1, s: res.status, n, cand: cand.length });
+  log({ k: 'm', st: stepOf(Date.now()), it, ss: exec.scenario.startTime + OFF, u: user, t0: m0, t1: m1, s: res.status, n, cand: cand.length });
   if (cand.length === 0) return;
   const seat = cand[Math.floor(u * cand.length)];
   sleep(think);
   const h0 = srvNow();
   const el = Date.now() - t00;
   const st = stepOf(Date.now());
-  const hr = http.post(`${BASE_URL}/api/schedules/${SCHEDULE}/seats/${seat}/hold`, null, { headers: { 'X-User-Id': String(user) }, tags: { name: 'hold' } });
+  const hr = http.post(`${BASE_URL}/api/schedules/${SCHEDULE}/seats/${seat}/hold`, null, { headers: { 'X-User-Id': String(user) }, timeout: `${REQ_TIMEOUT_S}s`, tags: { name: 'hold' } });
   const h1 = srvNow();
   let code = null;
   let hid = null;
@@ -185,7 +192,7 @@ export function pick() {
   if (!(release && hid !== null)) return;
   sleep(relDelay);
   const r0 = srvNow();
-  const rr = http.del(`${BASE_URL}/api/holds/${hid}`, null, { headers: { 'X-User-Id': String(user) }, tags: { name: 'release' } });
+  const rr = http.del(`${BASE_URL}/api/holds/${hid}`, null, { headers: { 'X-User-Id': String(user) }, timeout: `${REQ_TIMEOUT_S}s`, tags: { name: 'release' } });
   const r1 = srvNow();
   let rc = null;
   if (rr.status !== 204) { try { rc = JSON.parse(rr.body).code; } catch (e) { rc = null; } }
