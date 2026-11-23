@@ -13,14 +13,14 @@
     plan19.py --budget [--json]                                       → 단계별 회차 수(자원 계단은 최소 · 최대) · 예상 시간 · 문제(있으면 exit 1)
     plan19.py --fixed                                                 → exit 0 = 측정 전 고정(FIXED = True) · 1 = 잠정 값(본 캠페인 거부)
 
-**FIXED = False — 아래 수치는 잠정값이다(스모크가 돌 만한 값 — dry-run 뒤 측정 전 고정 커밋에서 고정).** 이 상태에서 run19.sh는 --smoke · --dry-run · --simulate만,
+**FIXED = True — 아래 수치는 측정 전 고정값이다(2026-11-24 · M1). FIXED가 False인 동안의 규칙:** 이 상태에서 run19.sh는 --smoke · --dry-run · --simulate만,
 campaign19.sh는 --dry-run · --simulate만 허용한다(ADR-018 시작 조건 ⑤와 같은 방식). tfind는 값을 정하는 도구라 언제나 --smoke로만 돈다(캠페인 단계가 아니다)."""
 import json
 import math
 import sys
 from pathlib import Path
 
-FIXED = False   # 잠정 — dry-run 뒤 측정 전 고정 커밋에서 True(M1)
+FIXED = True    # 측정 전 고정(2026-11-24 · M1 — .164 스모크 smoke19-164a · T 찾기 smoke19-164b 뒤 · 사용자 확인 "진행하자"). 결과를 본 뒤 바꾸지 않는다
 
 # ---- 셀(17방식 — Q/A 14 · 하네스 설계 §2) -----------------------------------------------------------------------------------------
 CACHE_MODES = [("ttl1", "ttl", 1), ("ttl5", "ttl", 5), ("redis1", "redis", 1), ("redis5", "redis", 5), ("event", "event", None)]
@@ -68,51 +68,51 @@ RES = {"APP_CPUS": "4", "DB_CPUS": "4", "APP_MEM": "4g", "APP_JVM_OPTS": "-XX:+U
 RES_LOCAL = dict(RES, PG_TMPFS_SIZE="2g", DB_MEM="4g")
 
 # ---- 자원 계단(재합의 3 — Q/A 24 · 27 · 하네스 설계 §4) -------------------------------------------------------------------------------
-CPU_STEPS = [1, 2, 4, 8, 10]           # 잠정 — dry-run 뒤 고정. 앱 CPU 계단(코어 · 오름차순 · 정수) · 마지막 = 최대 계단(모든 방식이 잰다)
+CPU_STEPS = [1, 2, 4, 8, 10]           # 고정(2026-11-24). 앱 CPU 계단(코어 · 오름차순 · 정수) · 마지막 = 최대 계단(모든 방식이 잰다)
 HOST_THREADS = 16                      # .164 하드웨어 스레드(명세 Q/A 24)
 HOST_RESERVE = 1                       # 앱 · DB · Redis 밖에 남기는 몫(도커 · OS · 표본기)
 CPU_MAX_ALLOWED = HOST_THREADS - int(RES["DB_CPUS"]) - int(RES["REDIS_CPUS"]) - HOST_RESERVE   # = 10 — DB 4코어 · Redis와 나눠 쓰는 한도
 T_RATE = 500                           # Q/A 30 — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
 D_RATE = 40_000                        # Q/A 30 — 필요 부하 D(/s · README 전제 20만 명 ÷ 5초). 직접 재지 않는다 — D 추정 필요 코어 = c(T) × D ÷ T(선형 추정)
-W_RATE = 10                            # 잠정 — 고르는 사용자 도착률(/s · 모든 회차 같음)
-RES_S = 120                            # 잠정 — resource 회차 부하 길이(초)
-RES_WARM_S = 10                        # 잠정 — resource 회차 앞 몇 초는 판정 표본에서 뺀다
+W_RATE = 10                            # 고정(2026-11-24) — 고르는 사용자 도착률(/s · 모든 회차 같음)
+RES_S = 120                            # 고정(2026-11-24) — resource 회차 부하 길이(초)
+RES_WARM_S = 10                        # 고정(2026-11-24) — resource 회차 앞 몇 초는 판정 표본에서 뺀다
 IDENTITY_NET_RATE = 170                # 1Gbps(125MB/s) ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인 · .164 스모크 본문 701,7xx바이트) —
                                        # T가 넘으면(T × 응답 크기 > 1Gbps) identity 셀은 '네트워크에 막힘': 최대 계단만 재고 계단을 오르지 않는다 · D 추정 · 후보 제외(Q/A 31)
 IDENTITY_BODY_MB = 0.7                 # 사유 문구용(비압축 본문 크기 — 판정은 IDENTITY_NET_RATE 하나로)
 
 # ---- T 찾기(dry-run 도구 — Q/A 25 · 앞의 벽 찾기 도구) ---------------------------------------------------------------------------------
-TFIND_STEPS = [25, 50, 75, 100, 150, 200, 300]   # 잠정 — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
-STEP_S = 30                            # 잠정 — T 찾기 계단 길이(초)
-STEP_WARM_S = 10                       # 잠정 — 계단 앞 몇 초는 판정 표본에서 뺀다
+TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — T 500 근거) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
+STEP_S = 30                            # 고정(2026-11-24) — T 찾기 계단 길이(초)
+STEP_WARM_S = 10                       # 고정(2026-11-24) — 계단 앞 몇 초는 판정 표본에서 뺀다
 
-# ---- 판정(Q/A 9 — 회차 · 계단 모두 같은 기준 · 잠정 · 결과를 본 뒤 바꾸지 않는다) ------------------------------------------------------
-MAP_P99_LIMIT_MS = 500.0               # 잠정 — 조회 p99 상한
-HOLD_P99_LIMIT_MS = 100.0              # 잠정 — 선점 p99 상한(자원 계단 회차에는 같은 회차 안 베이스라인이 없어 절대 상한으로 — T 찾기도 같은 값)
-ERR_RATE_MAX = 0.01                    # 잠정 — (5xx + 연결 실패 + 보내지 못한 반복) ÷ 계획 요청 상한
+# ---- 판정(Q/A 9 — 회차 · 계단 모두 같은 기준 · 고정(2026-11-24) · 결과를 본 뒤 바꾸지 않는다) ------------------------------------------------------
+MAP_P99_LIMIT_MS = 500.0               # 고정(2026-11-24) — 조회 p99 상한
+HOLD_P99_LIMIT_MS = 100.0              # 고정(2026-11-24) — 선점 p99 상한(자원 계단 회차에는 같은 회차 안 베이스라인이 없어 절대 상한으로 — T 찾기도 같은 값)
+ERR_RATE_MAX = 0.01                    # 고정(2026-11-24) — (5xx + 연결 실패 + 보내지 못한 반복) ÷ 계획 요청 상한
 # Q/A 31 판정 규칙(Q/A 26을 바꿈 — 'D 추정 필요 코어가 가장 적은 방식'. 캐시 없음도 같은 후보 — '캐시 없음이 통과하면 캐시 불필요'는 없앴다)
-DECIDE_FALSE_HOLD_PP = 2.0             # 잠정 — 헛선점 비율이 같은 전송 형태의 none 대비 +X%p 안(최대 계단에서 — 모든 방식이 잰 같은 자원)
+DECIDE_FALSE_HOLD_PP = 2.0             # 고정(2026-11-24) — 헛선점 비율이 같은 전송 형태의 none 대비 +X%p 안(최대 계단에서 — 모든 방식이 잰 같은 자원)
 MODE_RANK = {"none": 0, "ttl": 1, "event": 2, "redis": 3}   # 동률이면 더 단순한 쪽(Q/A 31 — Q/A 26과 같은 순서)
 FORM_RANK = {"bytes": 0, "objects": 1}                     # bytes와 objects 동률이면 objects 아님 — none은 objects 형태로 적혀 있어도 0
 
 # ---- 표본 · SSE · 예열 -----------------------------------------------------------------------------------------------------------
 THINK_S = (0.0, 2.0)                   # Q/A 5 — 생각 시간 ~ U[0, 2]초(시드로 결정적)
-PICK_TOP_K = 20                        # 잠정 — 고르는 사용자는 맵에서 빈자리로 본 좌석 중 좌석 번호 앞쪽 K개(인기 구역) 가운데 하나를 고른다
-RELEASE_FRAC = 0.5                     # 잠정 — 선점 성공 뒤 해제하는 비율(나머지는 그대로 둔다)
-RELEASE_DELAY_S = (1.0, 3.0)           # 잠정 — 해제까지 ~ U초
-STALE_SAMPLE_EVERY = 20                # 잠정 — 화면 나이 표본률: 보는 사용자 응답 N개마다 1개(반복 번호 mod N == 0 — 결정적)
-STALE_AHEAD_TOL_MS = 1000.0            # 잠정 — 표본이 쓰기 응답보다 앞서 바뀐 값을 보인 경우(쓰기 응답 시각 > 커밋) 이만큼은 '앞섬'으로 허용(늦음으로 세지 않음)
-SAMPLE_MISSING_MAX = 0.05              # 잠정 — 표본 누락 비율 상한(계획 표본 대비) — 넘으면 하네스 무효
-DECODE_SAMPLES = 5                     # 잠정 — resource 회차마다 저장하는 실제 응답 바이트 수(curl 원본)
-DECODE_REPEAT = 50                     # 잠정 — decode19.py 반복 측정 횟수(표본마다)
+PICK_TOP_K = 20                        # 고정(2026-11-24) — 고르는 사용자는 맵에서 빈자리로 본 좌석 중 좌석 번호 앞쪽 K개(인기 구역) 가운데 하나를 고른다
+RELEASE_FRAC = 0.5                     # 고정(2026-11-24) — 선점 성공 뒤 해제하는 비율(나머지는 그대로 둔다)
+RELEASE_DELAY_S = (1.0, 3.0)           # 고정(2026-11-24) — 해제까지 ~ U초
+STALE_SAMPLE_EVERY = 20                # 고정(2026-11-24) — 화면 나이 표본률: 보는 사용자 응답 N개마다 1개(반복 번호 mod N == 0 — 결정적)
+STALE_AHEAD_TOL_MS = 1000.0            # 고정(2026-11-24) — 표본이 쓰기 응답보다 앞서 바뀐 값을 보인 경우(쓰기 응답 시각 > 커밋) 이만큼은 '앞섬'으로 허용(늦음으로 세지 않음)
+SAMPLE_MISSING_MAX = 0.05              # 고정(2026-11-24) — 표본 누락 비율 상한(계획 표본 대비) — 넘으면 하네스 무효
+DECODE_SAMPLES = 5                     # 고정(2026-11-24) — resource 회차마다 저장하는 실제 응답 바이트 수(curl 원본)
+DECODE_REPEAT = 50                     # 고정(2026-11-24) — decode19.py 반복 측정 횟수(표본마다)
 SSE_STEPS = [500, 1000, 2000]          # Q/A 7 — 연결 계단
-SSE_OPEN_RATE = 50                     # 잠정 — 초당 여는 연결 수
-SSE_OPEN_TIMEOUT_S = 120               # 잠정 — 모든 연결의 첫 맵을 기다리는 상한(넘으면 sse-open-timeout)
-SSE_WRITE_RATE = 2                     # 잠정 — SSE 회차의 저속 쓰기 도착률(/s · 고르는 사용자와 같은 흐름)
-SSE_WRITE_S = 60                       # 잠정 — 저속 쓰기 길이(초)
-SSE_SETTLE_S = 5                       # 잠정 — 쓰기 끝 뒤 마지막 change를 기다리는 시간
-SSE_MISS_MAX = 0.05                    # 잠정 — 받지 못한 변경 비율 상한(넘으면 하네스 무효 — 합쳐진 변경은 제외)
-WARMUP = {"rate": 50, "s": 20, "w": 5}  # 잠정 — 예열(시드 전 · 조회 50/s · 쓰기 5/s · 20초)
+SSE_OPEN_RATE = 50                     # 고정(2026-11-24) — 초당 여는 연결 수
+SSE_OPEN_TIMEOUT_S = 120               # 고정(2026-11-24) — 모든 연결의 첫 맵을 기다리는 상한(넘으면 sse-open-timeout)
+SSE_WRITE_RATE = 2                     # 고정(2026-11-24) — SSE 회차의 저속 쓰기 도착률(/s · 고르는 사용자와 같은 흐름)
+SSE_WRITE_S = 60                       # 고정(2026-11-24) — 저속 쓰기 길이(초)
+SSE_SETTLE_S = 5                       # 고정(2026-11-24) — 쓰기 끝 뒤 마지막 change를 기다리는 시간
+SSE_MISS_MAX = 0.05                    # 고정(2026-11-24) — 받지 못한 변경 비율 상한(넘으면 하네스 무효 — 합쳐진 변경은 제외)
+WARMUP = {"rate": 50, "s": 20, "w": 5}  # 고정(2026-11-24) — 예열(시드 전 · 조회 50/s · 쓰기 5/s · 20초)
 PC_MEM_RUN_MIN_KB = 4 * 1024 * 1024    # ADR-014 plan14 그대로
 CONSISTENCY_GRACE_S = 20               # /internal/consistency?graceSeconds — 배치 주기 × 2
 STATS_S = 1                            # docker stats 표본 주기(초 — 설계 §3)
@@ -355,7 +355,7 @@ def render(stage, cell, rep, cpus=None, over=None):
              "SEED": SEED, "GRACE_S": str(GRACE_S)}
     vus = {}
     for i, r in enumerate(steps):
-        vus[f"view{i}"] = _vus(r, 1.0)   # 잠정 — 응답 1초 가정(넘으면 maxVUs까지 늘고 그 위는 보내지 못한 반복 = 오류율)
+        vus[f"view{i}"] = _vus(r, 1.0)   # 고정(2026-11-24) — 응답 1초 가정(넘으면 maxVUs까지 늘고 그 위는 보내지 못한 반복 = 오류율)
     vus["pick"] = _vus(w, life_pick)
     k6env["VIEW_VUS"] = ",".join(f"{vus[f'view{i}'][0]}:{vus[f'view{i}'][1]}" for i in range(len(steps)))
     k6env["PICK_VUS"] = f"{vus['pick'][0]}:{vus['pick'][1]}"
