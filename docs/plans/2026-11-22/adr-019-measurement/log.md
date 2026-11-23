@@ -37,6 +37,8 @@
 | 11-23 13:2x | blind 워커 회수(Opus · 160,770 토큰 · worktree wt-blind5 · 13:08~13:21): 새 파일 Adr019BytesRedisContentContractTest(52건 — 공통 11 × 4 컨텍스트 + gzip 전용 4 × 2) · 값 형식을 매번 Redis에서 알아내고 원래 값을 바이트 그대로 다시 만들 수 있을 때만 씀(못 하면 fail — 건너뜀 0) · 옛 구현(04f9bae25 코드)에서 42 실패 · 모두 계약 원인(내용이 틀린 본문을 그대로 냄) · 통과 10 = 정상 값 계속 적중 4 · gzip 끝까지 · 꼬리 6 · 기존 204 · 0 · 6 그대로 | 구현 회수 뒤 복사 |
 | 11-23 13:3x | 구현 워커 루프 5 수정 회수(Opus · 155,592 토큰 · 13:08~13:27): 형태 공통 내용 검사(처음 보는 값만 — gzip이면 gunzipWhole로 끝까지 · 좌석 목록 읽기 · seatId 오름차순 · 중복 · null 거부 · 같은 ObjectMapper로 다시 쓴 바이트 = 본문) · 기억 (회차 · 세대 · 시각 · 형태 · 길이 · CRC32) 상한 1024(넘으면 먼저 넣은 것부터 버림 — F2) · 적재 때 미리 기억 · 훅 beforeGzipCheck → beforeContentCheck · L1-5 finally 안으로 · 새 시험 SeatMapBytesRedisContentTest(형태마다 손상 8종 · 정상 값 0/1/1회 · 상한 1024+3 → 다시 검사 3) · 수정 전 실패 5/6(`Expected size is 2059, actual size is 3` · `expected: <3> but was: <0>` · `expected: <1027> but was: <0>` · `expected: <1> but was: <0>`) · adr019*: adr019 40 · blind 204(건너뜀 6) · bytesimpl 72 · impl 53 · 실패 0 · 내용 검사 1만 석: gzip 중앙값 33.6ms · identity 37.9ms(처음 볼 때 한 번) · 기억된 뒤 3.3 · 9.1ms(기존 경로) · 남는 상한(ponytail): 모양이 온전한 다른 회차 · 옛 맵 · CRC32 충돌 · 관찰: 두 워커가 같은 로그 경로(scratchpad/full.log)를 써 출력이 섞임 — 수치는 각자 트리의 XML로 셈(내 브리핑에 로그 경로를 나눠 주지 않음) · blind 파일 본 트리 복사 | 메인 전체 시험 실행 중 |
 | 11-23 14:4x | 메인 전체 `./gradlew :main-app:test --rerun` 종료 0(43분 57초) · 1846 · 통과 1816 · 실패 0 · 건너뜀 30(adr019bytes 256 — 새 내용 계약 52 모두 통과 · bytesimpl 72 · impl 53 · adr019 40) · code 커밋 c4cb651f6(내용 검사 · 상한 · 훅) · e49cd93c4(blind 내용 계약 시험) → 리뷰 루프 6 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr019m/rv6 · base db47b8ea3 · **리뷰한 SHA e49cd93c4**) | 리뷰 6 실행 중 |
+| 11-23 15:3x | 리뷰 루프 6 회수: codex high 높음 1 · 중간 1 ∥ Opus(292,606 토큰) 낮음 2 + OQ 4 → G1(codex — 큰 gzip(압축 폭탄)을 크기 제한 없이 풀어 힙 소진 · DB 200 전에 OOM — catch(Exception)이 Error를 못 받음) · G2(codex — 값에 회차가 없어 다른 회차의 정상 값을 이 회차 맵으로 냄 · 없는 회차 키에 `[]` → 404 대신 200 — 구현 주석에 이미 적은 남는 한계) · G3(opus F1 — FLG≠0 정상 gzip을 손상으로 셈 · 계약보다 좁음) · G4(opus F2 — blind readRaw의 assumeTrue(STRING)이 형식 바뀌면 건너뜀) · OQ3 · OQ4 메인 grep: seats() 운영 호출처 컨트롤러뿐 · 정적 Metrics 사용처 0(주석뿐) · 관찰: G1 · G2는 모두 'Redis에 값을 일부러 조작해 넣는 쪽'을 전제 — 명세에 Redis 값의 신뢰 경계(위협 모델)가 정해지지 않아 루프마다 새 조작 사례가 나옴(B1 → D2 → E1 → F1 → G1 · G2) | 사용자에게 신뢰 경계 확인 |
+| 11-23 15:4x | 사용자 결정 '싸게 막을 것만 + 경계 명시' → 명세 M9(Redis 값 신뢰 경계 — 이 앱만 씀 · 우연한 손상 · 쓰는 쪽 결함은 막음 · 의도적 조작은 막지 않음 · 서명 NEXT) · 계약 §3(값에 자기 회차 · 키와 다르면 손상 · gzip 풀어 낸 크기 상한 · FLG 0만) · 판정: G1 채택(크기 상한) · G2 채택(회차 대조 — 다른 회차 키 = 쓰는 쪽 결함) · G3 채택(문서 — 계약에 FLG 0만 · 지금 동작을 계약으로) · G4 채택(시험 공백 — blind readRaw assumeTrue → 실패) · OQ1 답(M9 — 옛 맵은 경계 밖) · OQ2 답(자기 적재 값은 같은 바이트 — 길이 · CRC32 · CRC 충돌 상한) · OQ3 · OQ4 답(grep 0) → 구현 워커(G1 · G2) ∥ blind 워커(G4 + 계약 새 줄 시험) | 워커 2 실행 중 |
 
 ## 리뷰 ledger
 
@@ -70,6 +72,11 @@
 | F2 | 5 | codex 2 · 감사 | SeatMapView.kt:242 · :275 | 코드로만 확인 — redis 모드 조회는 generations를 늘리지 않고 verifiedGzip만 회차마다 남음(SeatMapChanges.kt:27 · 무효화는 event만) | 가용성 | 채택 — 첫 판정 기각을 감사로 정정 · 새 무기한 증가 | | fixed(c4cb651f6) |
 | L1-5 | 5 | opus | adr019bytesimpl/SeatMapBytesCacheTest.kt:118-134 | 코드로만 확인 — 시험 공백 예외(훅을 finally 밖에서 되돌림) | 검증 | 채택 — 1단계 test-contract §4 | | fixed(c4cb651f6) |
 | OQ-5 | 5 | opus OQ1~3 | (판정표 rv5/audit/triage.md) | — | 검증 | 답(전체 시험 수 · +json 해석 루프 2 · Vary → task 02) | 정리 |
+| G1 | 6 | codex 1 | SeatMapView.kt:317 · :183 | 코드로만 확인 — 크기 제한 없는 gunzip · catch(Exception)은 OutOfMemoryError를 못 받음(재현은 수 GB 힙 필요 — 실행 재현 생략 · 결함 구조가 코드에 그대로) | 가용성 | 채택 — M9(비정상으로 큰 값 = 쓰는 쪽 결함) · 계약 §3 크기 상한 | open |
+| G2 | 6 | codex 2 | SeatMapView.kt:245 · :301 | 코드로만 확인 — 값에 회차 칸 없음 · 시험(SeatMapBytesRedisContentTest.kt:114)이 없는 회차 키의 `[]`를 정상으로 기대 | 데이터 | 채택 — M9(다른 회차 키에 쓴 값 = 쓰는 쪽 결함) · 계약 §3 자기 회차 | open |
+| G3 | 6 | opus F1 | SeatMapView.kt gunzipWhole(FLG) | 코드로만 확인 — ① 문서(계약이 동작보다 넓음) | 문서 | 채택 — 계약 §3에 'FLG 0만' (동작 그대로) | fixed(문서) |
+| G4 | 6 | opus F2 | adr019bytes/Adr019BytesRedisContractTest.kt readRaw | 잠재 — 지금 값은 STRING · 형식이 바뀌면 손상 시험 8종이 건너뜀 | 검증 | 채택 — 시험 공백 예외(건너뜀 ≠ 통과) · blind 워커 | open |
+| OQ-6 | 6 | opus OQ1~4 | — | OQ3 · OQ4 메인 grep 0 | 검증 | 답(M9 · 자기 적재 값 · grep) | 정리 |
 
 ## 생략한 검증
 
