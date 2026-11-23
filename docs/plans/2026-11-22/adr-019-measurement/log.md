@@ -42,6 +42,7 @@
 | 11-23 15:2x | blind 워커 회수(Opus · 127,350 토큰 · worktree wt-blind6 · 14:52~15:01): G4 = 형식 가정 assume 4개 → 실패 단언(형태 조건 assume 3개는 설계상 그대로 · 건너뜀 6 그대로) · 새 시험 14(자기 회차 복사 4 · 없는 회차 404 4 · 1GiB로 풀리는 gzip 2 · FLG FNAME/FCOMMENT 4) · 옛 구현에서 10 실패(다른 회차 맵을 냄 · 없는 회차 200 · **1GiB gzip → 앱 OutOfMemoryError · 500 — G1 실행 재현**) · FLG 4는 옛 구현에서도 통과(이 시험은 새 줄을 가려내지 못함 — 손상 쪽이라) · 패치 적용 | — |
 | 11-23 15:3x | 구현 워커 루프 6 수정 회수(Opus · 170,608 토큰 · 14:52~15:17): 값 형식 일곱 칸 `{회차} {세대} {시각} {형태} {길이} {CRC32} {본문}` · 회차가 키와 다르면 손상 · 옛 여섯 칸 값 = get 실패 → DB가 새 형식으로 다시 담음 · GUNZIP_LIMIT 16MiB(1만 석 JSON의 약 23배) — ISIZE 먼저 · 풀면서 실제 바이트로도 끊음 · gunzipWhole을 companion internal로(작은 상한 단위 시험 SeatMapGunzipLimitTest) · 수정 전 실패: G1 `응답 16777217바이트 · 기대 2098바이트`(상한 넘는 지어낸 좌석 JSON을 200으로) · G2 4/12(`expected: <17.0> but was: <16.0>` · `Expected size is 331, actual size is 2068`) · adr019*: adr019 40 · blind 256(건너뜀 6) · bytesimpl 81 · impl 53 · 실패 0 · 워커 판단: 기억 상한 시험은 없는 회차 키에 자기 회차를 실은 값(M9상 의도적 조작 영역 — 수용) · 404 순서 = get 실패 +1 뒤 DB에서 404(수용) · 배포 직후 옛 값은 TTL 동안 get 실패로 한 번씩(측정 전 초기화로 영향 없음 — task 02 Redis 비움과 같음) | 메인 전체 시험 실행 중 |
 | 11-23 16:2x | 메인 전체 `./gradlew :main-app:test --rerun` 종료 0(44분 40초) · 1869 · 통과 1839 · 실패 0 · 건너뜀 30(adr019bytes 270 — 새 14 포함 · bytesimpl 81 · impl 53 · adr019 40) · code 커밋 d47355f7c(회차 · 크기 상한) · debb4356e(blind) → 리뷰 루프 7 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr019m/rv7 · base db47b8ea3 · **리뷰한 SHA debb4356e** · 리뷰어 프롬프트에 M9 신뢰 경계 명시) | 리뷰 7 실행 중 |
+| 11-23 17:0x | 리뷰 루프 7 회수: codex high 중간 1 ∥ Opus(250,168 토큰) 중간 1 · 낮음 1 + OQ 3 · 메인 재현(debb4356e 임시 worktree scratchpad/wt-rv7 · Rv7ReproTest): H1 재현 — identity · 16MiB 넘는 정상 모양 좌석 JSON → 200 · 응답 16,777,282바이트 · get 실패 0 · H2 재현 — gzip 값의 시각 칸 연도 +1 · 선점 · 시계 10초 → `{a=true}`(옛 맵 적중) · get 실패 0(머리 칸이 CRC 밖) · 판정 H1 · H2 채택 · Q1 · Q3 답 · Q2(objects 값 무결성 없음) 후보 → codex 종합 감사: Q2를 넘기려면 M9 범위를 명시해야 함 · H1 길이 검사 전에 Redis가 값을 통째로 받음(받기 단계 OOM은 보장 못 함) → 둘 다 수용: 명세 M9에 범위(bytes 값 — objects는 §4 금지영역이라 NEXT) · 크기 보장 범위(받기 자체로 힙이 바닥나는 수백 MB 값은 쓰는 쪽이 만들 수 없어 보장 밖) · 계약 §3(본문 크기 상한 형태 무관 · 무결성이 머리 칸도 덮음) | 구현 워커 ∥ blind 워커 |
 
 ## 리뷰 ledger
 
@@ -80,6 +81,10 @@
 | G3 | 6 | opus F1 | SeatMapView.kt gunzipWhole(FLG) | 코드로만 확인 — ① 문서(계약이 동작보다 넓음) | 문서 | 채택 — 계약 §3에 'FLG 0만' (동작 그대로) | fixed(문서) |
 | G4 | 6 | opus F2 | adr019bytes/Adr019BytesRedisContractTest.kt readRaw | 잠재 — 지금 값은 STRING · 형식이 바뀌면 손상 시험 8종이 건너뜀 | 검증 | 채택 — 시험 공백 예외(건너뜀 ≠ 통과) · blind 워커 | | fixed(debb4356e) |
 | OQ-6 | 6 | opus OQ1~4 | — | OQ3 · OQ4 메인 grep 0 | 검증 | 답(M9 · 자기 적재 값 · grep) | 정리 |
+| H1 | 7 | codex 1 · opus F2 | SeatMapView.kt:258 · :264 | 실행 — debb4356e · Rv7ReproIdentityTest · 200 · 16,777,282바이트 · get 실패 0 | 데이터 | 채택 — M9 '비정상으로 큰 값'(형태 무관) · 받기 단계 OOM은 M9 보장 밖(명세에 적음) | open |
+| H2 | 7 | opus F1 | SeatMapView.kt:243-259 · :179 | 실행 — debb4356e · Rv7ReproHeaderTest · `expected: <{396=false}> but was: <{396=true}>` · get 실패 0 | 데이터 | 채택 — M9 '우연한 손상(바이트 뒤집힘)' · 계약 §3 무결성이 머리 칸도 | open |
+| Q2-7 | 7 | opus Q2 · 감사 | SeatMapView.kt:211 · :181(objects 값) | — | 데이터 | 후보(A) → NEXT — 1단계 objects Redis 값의 무결성 · 회차 대조 · M9 범위를 bytes 값으로 명세에 명시(§4 금지영역) | 정리 |
+| OQ-7 | 7 | opus Q1 · Q3 | — | — | 검증 | 답(정적 Metrics 0 · 측정은 셀마다 Redis 비움) | 정리 |
 
 ## 생략한 검증
 
