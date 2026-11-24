@@ -823,11 +823,16 @@ def sse_hold(conns, ready, win, off):
 
 def warmup_check(summary, plan):
     """예열 k6 요약(warmup/k6-summary.json) ↔ 계획(plan.warmup 도착률 × 길이 — 하네스 리뷰 루프 5 codex 1): 조회 반복(iterations{scenario:view0}) ·
-    보내지 못한 반복(dropped_iterations{scenario:view0}) · 누락 비율. 판정(checked)은 최대 계단 회차만(앱 CPU = plan19.cpu_max() — sse · tfind 포함):
-    누락 비율 > WARMUP_DROP_MAX = short. 그 아래 계단은 기록만(작은 앱 CPU는 JIT 컴파일이 예열 CPU를 먹어 누락이 정상 — plan19 주석의 실측).
-    고르는 사용자(pick — 예열 쓰기 w/s × 길이 · 하네스 리뷰 루프 6 codex 1)도 같은 대조 · 같은 상한(pick 칸): 누락 비율 > 상한이거나 계획이 있는데 pick 반복 ·
+    보내지 못한 반복(dropped_iterations{scenario:view0}) · 모자란 비율(short_frac = max(누락, 계획 − 실행) ÷ 계획 · 음수 0 — 루프 6 재점검: k6 iterations는
+    끝난 반복만 세고 gracefulStop에 중단된 반복은 실행에도 누락에도 없어, 누락만 보면 실행 0 · 누락 0이 통과한다. 정상 회차는 실행 = 계획 또는 계획 + 1(0초에 1회) ·
+    누락 0 → 0 · smoke19-164h 실측). 판정(checked)은 최대 계단 회차만(앱 CPU = plan19.cpu_max() — sse · tfind 포함): 모자란 비율 > WARMUP_DROP_MAX = short.
+    그 아래 계단은 기록만(작은 앱 CPU는 JIT 컴파일이 예열 CPU를 먹어 누락이 정상 — plan19 주석의 실측).
+    고르는 사용자(pick — 예열 쓰기 w/s × 길이 · 하네스 리뷰 루프 6 codex 1)도 같은 대조 · 같은 상한(pick 칸): 모자란 비율 > 상한이거나 계획이 있는데 pick 반복 ·
     누락 지표가 둘 다 없으면(실행을 확인하지 못함) short — 선점 · 해제 · 캐시 무효화 경로를 데우지 않은 셀을 다른 셀과 같은 조건으로 집계하지 않는다(M2).
     요약이 없거나 조회 반복 수가 없으면 missing."""
+    def short_frac(planned, it, drop):   # 계획 대비 모자란 몫 — 실행 지표가 없으면 실행 0으로 본다
+        return max(drop or 0, planned - (it or 0), 0) / planned if planned else None
+
     w = plan.get("warmup") or {}
     planned = round(float(w.get("rate") or 0) * float(w.get("s") or 0))
     it = _mv(summary, "iterations{scenario:view0}", "count")
@@ -836,14 +841,17 @@ def warmup_check(summary, plan):
     cpus = plan.get("cpus")
     checked = cpus is not None and float(cpus) >= float(plan19.cpu_max())
     frac = drop / planned if planned else None
+    sfrac = short_frac(planned, it, drop)
     p_planned = round(float(w.get("w") or 0) * float(w.get("s") or 0))
     p_it = _mv(summary, "iterations{scenario:pick}", "count")
     p_drop = _mv(summary, "dropped_iterations{scenario:pick}", "count")
     p_frac = (p_drop or 0) / p_planned if p_planned else None
-    p_bad = bool(p_planned) and ((p_it is None and p_drop is None) or p_frac > lim)
-    pick = {"planned": p_planned, "iterations": p_it, "dropped": p_drop, "drop_frac": p_frac, "short": bool(checked and isinstance(summary, dict) and p_bad)}
-    view_short = bool(checked and it is not None and frac is not None and frac > lim)
-    return {"planned": planned, "iterations": it, "dropped": drop, "drop_frac": frac, "limit": lim, "checked": checked,
+    p_sfrac = short_frac(p_planned, p_it, p_drop)
+    p_bad = bool(p_planned) and ((p_it is None and p_drop is None) or p_sfrac > lim)
+    pick = {"planned": p_planned, "iterations": p_it, "dropped": p_drop, "drop_frac": p_frac, "short_frac": p_sfrac,
+            "short": bool(checked and isinstance(summary, dict) and p_bad)}
+    view_short = bool(checked and it is not None and sfrac is not None and sfrac > lim)
+    return {"planned": planned, "iterations": it, "dropped": drop, "drop_frac": frac, "short_frac": sfrac, "limit": lim, "checked": checked,
             "missing": not isinstance(summary, dict) or it is None, "short": view_short or pick["short"], "pick": pick}
 
 

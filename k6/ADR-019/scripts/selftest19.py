@@ -2487,6 +2487,35 @@ def r6_warmup_pick_missing():
 
 
 @test
+def r6_warmup_executed_short():
+    """루프 6 재점검: 예열 판정은 누락 수만이 아니라 '계획 대비 모자란 몫' = max(누락, 계획 − 실행) ÷ 계획(음수 0)으로 한다 — 실행 0 · 누락 0도 short
+    (k6 iterations는 끝난 반복만 센다 — 끝에 중단된 반복은 실행에도 누락에도 없다). 기록 칸 short_frac(조회 · pick). 정상 회차(실행 = 계획 또는 계획 + 1)는 0."""
+    planned = 30 * 30   # make_rep: 예열 = 잰 부하 30/s × 30초
+    p_planned = plan19.WARMUP["w"] * plan19.WARMUP["s"]
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/n", cpus=10, tweak=_warm_sum(planned + 1, 0)))   # k6는 0초에도 1회 보내 계획 + 1
+        eq(status, "ok", out.get("reasons"))
+        eq((out["warmup"]["short_frac"], out["warmup"]["pick"]["short_frac"]), (0, 0))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", cpus=10, tweak=_warm_pick(0, 0)))   # pick 실행 0 · 누락 0
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+        near(out["warmup"]["pick"]["short_frac"], 1.0)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", cpus=10, tweak=_warm_sum(0, 0)))   # 조회 실행 0 · 누락 0
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+        near(out["warmup"]["short_frac"], 1.0)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", cpus=10, tweak=_warm_sum(planned - 200, 50)))   # 중단 몫 150 — 모자람 200 > 15%
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+        near(out["warmup"]["short_frac"], 200 / planned)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/d", cpus=10, tweak=_warm_pick(p_planned - 15, 0)))   # 10% ≤ 15%
+        eq(status, "ok", out.get("reasons"))
+        near(out["warmup"]["pick"]["short_frac"], 0.1)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/e", cpus=10, tweak=lambda d: (_warm_sum(0, 0)(d), _slow(d))))   # 과부하 회차 허용 경로 그대로
+        eq((status, out["overload_tolerated"]), ("ok", ["warmup-short"]), out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/f", tweak=_warm_sum(0, 0)))   # 최대 계단 아래 — 기록만
+        eq((status, out["warmup"]["checked"], out["warmup"]["short"]), ("ok", False, False), out.get("reasons"))
+        near(out["warmup"]["short_frac"], 1.0)
+
+
+@test
 def r6_truncated_rows_retry():
     """루프 6 codex 2: 측정 산출물 손상(잘린 · 깨진 gzip · UTF-8 아님 · 깨진 JSON)은 요약기 예외(summarize-failed — 캠페인 멈춤)가 아니라
     하네스 무효 artifact-corrupt:<파일>(재측정 상한에 탄다)."""
