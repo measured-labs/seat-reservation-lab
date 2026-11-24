@@ -756,25 +756,30 @@ def sse_hold(conns, ready, win, off):
     return out, reasons
 
 
-DELTA_METRICS = ("seat.seatmap.requests", "seat.seatmap.redis.failures", "seat.seatmap.signal.failures", "jvm.gc.pause")   # 판정 · 보고에 쓰는 증가량
+DELTA_METRICS = ("seat.seatmap.requests", "seat.seatmap.redis.failures", "seat.seatmap.signal.failures", "jvm.gc.pause")   # 증가량을 내는 지표
+JUDGED_METRICS = ("seat.seatmap.requests", "seat.seatmap.redis.failures", "seat.seatmap.signal.failures")   # 판정 · 보고에 쓰는 지표 — 조회 실패 = metrics-missing
+#   (smoke19-164f 뒤: jvm.gc.pause · jvm.memory.used · jvm.compilation.time은 관측 — 조회 실패는 _observe_missing에 표시만 · 무효 아님)
 
 
 def app_metric_delta(before, after):
     """앱 지표 스냅숏 차(after − before) — 좌석 맵 요청 수(mode · source 태그) · Redis 실패(op) · 푸시 신호 실패 · GC 멈춤 수 · 시간.
-    결측(하네스 리뷰 루프 4 P4 · codex 4) = 스냅숏의 _failed(조회 실패 — 404 '등록되지 않음'이 아닌 오류)에 든 DELTA_METRICS 지표 · 부하 전에 값이 있었는데
-    부하 뒤 값이 없는 지표(카운터는 등록 해제되지 않는다) → _missing 목록(그 지표는 증가량을 내지 않는다 · rep_summary가 metrics-missing으로)."""
+    결측(하네스 리뷰 루프 4 P4 · codex 4) = 스냅숏의 _failed(조회 실패 — 404 '등록되지 않음'이 아닌 오류)에 든 지표 · 부하 전에 값이 있었는데 부하 뒤 값이
+    없는 지표(카운터는 등록 해제되지 않는다). 부하 전에 없던 태그(부하 뒤에만 생긴 값)는 0에서의 증가로 본다(결측 아님).
+    → _missing = 그중 JUDGED_METRICS(판정 · 보고 — rep_summary가 metrics-missing으로 · 그 지표는 증가량을 내지 않는다) ·
+      _observe_missing = 그 밖(gc · memory · compilation 등 관측 — 표시만 · 무효 아님 · smoke19-164f 오탐 뒤)."""
     if not isinstance(before, dict) or not isinstance(after, dict):
         return None
     failed = set(before.get("_failed") or []) | set(after.get("_failed") or [])
-    missing = {k for k in failed if k.startswith(DELTA_METRICS)}
-    missing |= {k for k, v in before.items() if k.startswith(DELTA_METRICS) and isinstance(v, dict) and not isinstance(after.get(k), dict)}
+    failed |= {k for k, v in before.items() if not k.startswith("_") and isinstance(v, dict) and not isinstance(after.get(k), dict)}
+    missing = {k for k in failed if k.startswith(JUDGED_METRICS)}
     out = {}
     for k, v in after.items():
-        if not isinstance(v, dict) or not k.startswith(DELTA_METRICS) or k in missing:
+        if not isinstance(v, dict) or not k.startswith(DELTA_METRICS) or k in failed:
             continue
         b = before.get(k) if isinstance(before.get(k), dict) else {}
         out[k] = {s: round(x - (b.get(s) or 0), 6) for s, x in v.items() if s in ("COUNT", "TOTAL_TIME")}
     out["_missing"] = sorted(missing)
+    out["_observe_missing"] = sorted(failed - missing)
     return out
 
 # ---- 캠페인 -----------------------------------------------------------------------------------------------------------------------
@@ -1285,6 +1290,7 @@ def snap(base, names=None):
     """앱 지표 스냅숏. 지표마다 {statistic: value} · 태그 값마다 '<이름>{<태그>:<값>}'. 등록되지 않은 지표(actuator 404 — 쓰기 전 카운터 등) = None ·
     그 밖 조회 실패(시간 초과 · 5xx · 깨진 응답 — 하네스 리뷰 루프 4 P4) = None + _failed 목록(태그 조회 실패는 '<이름>{<태그>:<값>}')."""
     import urllib.error
+    from urllib.parse import quote
 
     def get(path):
         with urllib.request.urlopen(f"{base}/actuator/metrics/{path}", timeout=10) as r:
@@ -1307,7 +1313,8 @@ def snap(base, names=None):
             for v in tag.get("values", []):
                 key = f"{name}{{{tag['tag']}:{v}}}"
                 try:
-                    mm = get(f"{name}?tag={tag['tag']}:{v}")
+                    # 태그 키 · 값을 URL 인코딩(smoke19-164f — 'end of GC pause' · "CodeHeap 'profiled nmethods'"의 공백 · 따옴표로 조회 실패하던 오탐)
+                    mm = get(f"{name}?tag={quote(str(tag['tag']), safe='')}:{quote(str(v), safe='')}")
                     out[key] = {x["statistic"]: x["value"] for x in mm.get("measurements", [])}
                 except Exception:   # noqa: BLE001
                     out[key] = None

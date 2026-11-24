@@ -2124,6 +2124,92 @@ def jit_and_warm_ratio_observed():
     assert "jvm.compilation.time" in summarize19.SNAP_METRICS
 
 
+FIX164F = HERE / "fixtures19" / "smoke19-164f-none-gzip-c10-rep1"   # .164 smoke19-164f none-gzip c10 rep1의 실제 스냅숏(SHA 603b7c81a — _failed는 태그 값 URL 인코딩 누락의 오탐)
+
+
+def _snap_server(snapshot, seen):
+    """실제 스냅숏(이름 → {statistic: value} · '<이름>{<태그>:<값>}')을 actuator /metrics처럼 돌려주는 서버 — 받은 경로(인코딩된 그대로)를 seen에 적는다."""
+    import http.server
+    import threading
+    import urllib.parse
+    base = {k: v for k, v in snapshot.items() if not k.startswith("_") and "{" not in k}
+    tags = {}
+    for k in snapshot:
+        if "{" in k and not k.startswith("_"):
+            name, tv = k[:-1].split("{", 1)
+            t, v = tv.split(":", 1)
+            tags.setdefault(name, {}).setdefault(t, []).append(v)
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            u = urllib.parse.urlsplit(self.path)
+            name = urllib.parse.unquote(u.path.split("/actuator/metrics/", 1)[1])
+            q = urllib.parse.parse_qs(u.query).get("tag")
+            key = f"{name}{{{q[0]}}}" if q else name
+            val = snapshot.get(key) if q else base.get(name)
+            if q and key in snapshot and val is None:
+                val = {"COUNT": 1.0}   # 실제 회차에서 조회 실패로 값이 없는 태그(앱에는 있었다) — 자리 값
+            if not isinstance(val, dict):
+                self.send_response(404)
+                self.end_headers()
+                return
+            body = {"name": name, "measurements": [{"statistic": s, "value": x} for s, x in val.items()],
+                    "availableTags": [] if q else [{"tag": t, "values": vs} for t, vs in tags.get(name, {}).items()]}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@test
+def p4b_tag_values_url_encoded():
+    """smoke19-164f 오탐: 태그 값의 공백 · 따옴표('end of GC pause' · "CodeHeap 'profiled nmethods'")를 URL 인코딩해 조회한다 — 실제 스냅숏 이름 그대로 다시 받아진다."""
+    real = json.loads((FIX164F / "snap-after.json").read_text())
+    want = {k for k in real if not k.startswith("_")}
+    seen = []
+    srv = _snap_server(real, seen)
+    try:
+        s = summarize19.snap(f"http://127.0.0.1:{srv.server_address[1]}")
+    finally:
+        srv.shutdown()
+    eq(s["_failed"], [], "태그 값 인코딩 — 조회 실패 없음")
+    eq({k for k, v in s.items() if not k.startswith("_") and isinstance(v, dict)}, {k for k in want if isinstance(real[k], dict) or "{" in k})
+    for path in ("/actuator/metrics/jvm.gc.pause?tag=action:end%20of%20GC%20pause",
+                 "/actuator/metrics/jvm.memory.used?tag=id:CodeHeap%20%27profiled%20nmethods%27",
+                 "/actuator/metrics/jvm.compilation.time?tag=compiler:HotSpot%2064-Bit%20Tiered%20Compilers"):
+        assert path in seen, (path, [x for x in seen if "tag=" in x][:5])
+
+
+@test
+def p4c_metrics_missing_only_judged_metrics():
+    """metrics-missing 대상 = 판정 · 보고에 쓰는 지표(seat.seatmap.requests · redis.failures · signal.failures)의 조회 실패만 · gc · memory · compilation은 관측
+    (결측 표시만 — observe_missing · 무효 아님) · 부하 전에 없던 태그(부하 뒤에만 생긴 cause 등)는 결측 아님. fixture = smoke19-164f 실제 스냅숏(_failed 포함)."""
+    before = json.loads((FIX164F / "snap-before.json").read_text())
+    after = json.loads((FIX164F / "snap-after.json").read_text())
+    d = summarize19.app_metric_delta(before, after)
+    eq(d["_missing"], [], "gc · memory · compilation 태그 조회 실패는 무효 사유가 아니다")
+    assert "jvm.gc.pause{action:end of GC pause}" in d["_observe_missing"], d["_observe_missing"]
+    eq((before["seat.seatmap.redis.failures"], after["seat.seatmap.redis.failures"], summarize19.redis_failures(d)), (None, None, 0),
+       "등록되지 않은 카운터(전 · 뒤 404) = 실패 0")
+    with tempfile.TemporaryDirectory() as tmp:
+        def tw(dd):
+            shutil.copy(FIX164F / "snap-before.json", dd / "snap-before.json")
+            shutil.copy(FIX164F / "snap-after.json", dd / "snap-after.json")
+        out, status = summarize19.rep_summary(make_rep(tmp, tweak=tw))
+        eq(status, "ok", out.get("reasons"))
+    after2 = dict(after, _failed=["seat.seatmap.requests{source:db}"])
+    after2.pop("seat.seatmap.requests{source:db}")
+    eq(summarize19.app_metric_delta(before, after2)["_missing"], ["seat.seatmap.requests{source:db}"], "판정 · 보고 지표의 조회 실패는 그대로 결측")
+    b3 = {k: v for k, v in before.items() if k != "seat.seatmap.requests{source:cache}"}
+    eq(summarize19.app_metric_delta(b3, after)["_missing"], [], "부하 전에 없던 태그 = 0에서 증가(결측 아님)")
+
+
 def main():
     ok = 0
     for fn in TESTS:

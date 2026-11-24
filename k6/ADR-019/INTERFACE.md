@@ -56,7 +56,7 @@
 | `app-config.json` | run19 | configprops(`seat.seat-map` · `seat.hold` · `server*` · hikari — 비밀 제외) · 컨테이너 자원(`containers[].cpu` = docker inspect NanoCpus) · nofile · JAVA_TOOL_OPTIONS · **`encoding_probe`**(§2.1) · **`system_cpu_count`**(지표 `system.cpu.count` — JVM이 보는 CPU 수) |
 | `quiet.log` | run19 | 앱이 밀린 요청을 다 처리할 때까지 기다린 기록(예열 뒤 · 시드 뒤 · 부하 뒤 — health 응답 < 1초 3번 연속 · 상한 `QUIET_MAX_S` 180초 — plan.json `quiet_max_s`). 작은 앱 CPU에서 예열 · 부하의 밀린 요청이 설정 수집 · 스냅숏을 시간 초과시키지 않게(하네스 조회는 60초 상한). **상한에 닿으면** `quiet-timeout`(부하 뒤는 `quiet-timeout-load` — §4 과부하 허용) |
 | `config-check.json` | plan19 | 실효 설정 대조 `{reasons, detail, notes}`(`--cpus` — 앱 CPU 포함) |
-| `snap-before.json` · `snap-after.json` (sse: + `snap-opened.json`) | summarize19 --snap | 앱 지표: `seat.seatmap.requests{mode,source}` · `age` · `redis.failures{op}` · `push.connections` · `signal.failures` · JVM 힙 · GC 멈춤 · 프로세스 CPU · `jvm.compilation.time`(JIT — 관측). 등록되지 않은 지표(actuator 404) = `null` · **그 밖 조회 실패(시간 초과 · 5xx) = `null` + `_failed`에 이름**(하네스 리뷰 루프 4 P4 — §8 `metrics-missing`) |
+| `snap-before.json` · `snap-after.json` (sse: + `snap-opened.json`) | summarize19 --snap | 앱 지표: `seat.seatmap.requests{mode,source}` · `age` · `redis.failures{op}` · `push.connections` · `signal.failures` · JVM 힙 · GC 멈춤 · 프로세스 CPU · `jvm.compilation.time`(JIT — 관측). 등록되지 않은 지표(actuator 404) = `null` · **그 밖 조회 실패(시간 초과 · 5xx) = `null` + `_failed`에 이름**(하네스 리뷰 루프 4 P4 — §8 `metrics-missing`). 태그 조회는 태그 키 · 값을 URL 인코딩한다(smoke19-164f — 공백 · 따옴표 값의 조회 실패 오탐) |
 | `snap-jit-prewarm.json` · `snap-jit-warmed.json` | summarize19 --snap … jvm.compilation.time | 관측(Q/A 41 — 판정에 쓰지 않음): 예열 전 · 예열 뒤(시드 전) JIT 컴파일 시간. 실패하면 파일 없음(무효 아님 — `jit.missing`) |
 | `rows19.log.gz` | map19 | 행(§3.2) — k6 `--log-format=json` 줄의 `msg`가 행 JSON |
 | `k6-summary.json` · `k6-stdout.log.gz` | map19 | k6 요약(§3.1) |
@@ -227,7 +227,7 @@ status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summari
 | `decode-missing` · `decode-failed` | 하네스 | resource 해제 · 파싱 표본 < `DECODE_SAMPLES` · 실패 |
 | `write-record-mismatch` | 하네스 | DB HELD 좌석 ≠ k6 쓰기 기록상 마지막이 선점인 좌석(가정 2) — **커밋 순서가 모호한 좌석은 빼고**(하네스 리뷰 루프 3 codex 4): 쓰기 A가 마지막일 수 있다 = 같은 좌석의 다른 쓰기 중 A 응답 뒤에 보낸 것이 없음 · 그런 쓰기의 결과(선점 · 해제)가 갈리면 모호 |
 | `hold-rows-missing` | 하네스 | 고르는 사용자 반복 ID(`it`)로 대조 — 맵 응답 200 · 선점 후보(`cand`) > 0인 `m` 행의 반복에 `h` 행이 없음(헛선점 분모가 조용히 줄어든다 · 루프 4 P2). 과부하 회차는 gracefulStop이 끊은 반복일 수 있어 `overload_tolerated` · **해제 행(`r`)이 있는데 `h`가 없으면(끝난 반복) 과부하여도 무효** |
-| `metrics-missing` | 하네스 | 판정 · 보고에 쓰는 앱 지표(`seat.seatmap.requests` · `redis.failures` · `signal.failures` · `jvm.gc.pause`)의 스냅숏 조회 실패(`_failed`) · 부하 전에 있던 지표가 부하 뒤 없음 — 0으로 두지 않는다(루프 4 P4) |
+| `metrics-missing` | 하네스 | 판정 · 보고에 쓰는 앱 지표(`seat.seatmap.requests` · `redis.failures` · `signal.failures` — 태그 포함)의 스냅숏 조회 실패(`_failed`) · 부하 전에 있던 지표가 부하 뒤 없음 — 0으로 두지 않는다(루프 4 P4 · `app_metrics._missing`). gc · memory · compilation 등 관측 지표의 조회 실패는 `app_metrics._observe_missing`에 표시만(무효 아님) · 부하 전에 없던 태그는 0에서의 증가(결측 아님) |
 | `write-record-ambiguous` | 하네스 | 모호 좌석 ÷ 쓴 좌석 > `WRITE_AMBIGUOUS_MAX`(5% — 대조가 좌석 대부분을 확인하지 못함 · 과부하 회차는 `overload_tolerated`) |
 | `no-holds` | 하네스 | resource · tfind에서 선점 시도 0 |
 | `sse-missing` · `sse-open-missing` · `sse-open-timeout` · `sse-no-writes` · `sse-no-receivers` · `sse-client-error` · `sse19-exit-<n>` | 하네스 | SSE 기록 없음(연결 수 ≠ 계획 포함) · 첫 맵 시한 초과(첫 맵도 종료도 없는 연결 — 서버 쪽 거절 · 종료는 결과 · 루프 2 L2) · 쓰기 자체가 없음 · 연결은 있는데 받을 변경 0(모두 서버 쪽 종료면 결과 — §7) · 클라이언트 쪽 예외(§7) · 클라이언트 비정상 종료(놓친 비율 · 서버 쪽 종료는 결과 — K8 · K15) |
