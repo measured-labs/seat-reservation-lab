@@ -25,7 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import plan19  # noqa: E402
-from stale19 import false_hold, last_writes, load_rows, pct, stale, write_events  # noqa: E402
+from stale19 import READ_ERRORS, ArtifactCorrupt, false_hold, last_writes, load_rows, pct, stale, write_events  # noqa: E402
 
 ENV_REASONS = {"k6-conn-error", "pc-mem-low", "pc-link-down", "k6-send-lag", "k6-cpu-saturated", "sse-conn-error", "host-busy", "host-unreadable"}
 RETRY_PER_KIND = 2   # 자리마다 환경 2번 · 하네스 2번(따로) 재측정 — campaign19.sh와 같은 규칙
@@ -51,6 +51,18 @@ def _read(p, default=None):
         return json.loads(Path(p).read_text())
     except (OSError, ValueError):
         return default
+
+
+# 요약기가 판정 · 보고에 읽는 JSON 산출물(회차 폴더 기준 — 관측 전용 snap-jit-*는 뺀다: 깨지면 jit 결측 표시만). 있는데 못 읽으면(잘림 · 깨진 JSON · UTF-8 아님)
+# 하네스 무효 artifact-corrupt:<파일>(하네스 리뷰 루프 6 codex 2 — 없음 · 손상을 가른다 · 그 파일의 '…-missing' 사유도 함께 남는다)
+JSON_ARTIFACTS = ("k6-summary.json", "app-config.json", "k6-window.json", "meta.json", "pc-link.json", "db-dump.json", "consistency.json",
+                  "snap-before.json", "snap-after.json", "warmup/k6-summary.json", "decode.json", "sse-opened.json", "sse-window.json", "snap-opened.json")
+_BAD = object()
+
+
+def corrupt_json(d):
+    """회차 폴더 → 있는데 JSON으로 못 읽는 판정 산출물 이름 목록(JSON_ARTIFACTS 순)."""
+    return [n for n in JSON_ARTIFACTS if (Path(d) / n).exists() and _read(Path(d) / n, _BAD) is _BAD]
 
 
 def _jsonl(p):
@@ -276,6 +288,9 @@ def host_check(lines, windows, project, judge):
     상한 판정 불가 → 환경 무효 host-unreadable(재측정 — 하네스 리뷰 루프 5 codex 2 · OQ4). 측정 밖 컨테이너가 없으면(로컬) 읽을 것이 없어 판정 그대로.
     호스트 전체 바쁨(/proc/stat 앞 표본과의 차분 × CPU 수) · 그중 이 프로젝트 밖(호스트 − 이 프로젝트 컨테이너 — 표본기 · dockerd · OS 포함)은 기록만.
     표본 결손 = stats-sparse와 같은 규칙(판정 구간 표본 0 또는 최대 간격 > STATS_MAX_GAP_S) → host-sample-sparse(하네스).
+    측정 밖 컨테이너가 있는데 하나도 못 읽은 표본(nread 0)은 측정 밖 CPU 결측 — 0으로 평균에 넣지 않고(창 평균 = 읽은 표본만) 결측 표본을 뺀 표본으로
+    간격 규칙을 다시 적용(host-sample-sparse — 하네스 리뷰 루프 6 Opus 1 · 창에 n_other · max_gap_other_ms · other_missing_samples 기록).
+    측정 밖 컨테이너가 아예 없는 표본(로컬)은 0.
     → ({windows:[{n, max_gap_ms, other_cpu_mean, host_busy_mean, host_minus_project_mean}], limit, project}, 사유 목록)."""
     pre = f"{project}-"
     samples, prev = [], None
@@ -300,7 +315,9 @@ def host_check(lines, windows, project, judge):
         if prev is not None and total > prev[0]:
             busy = (1 - (idle - prev[1]) / (total - prev[0])) * ncpu
         prev = (total, idle)
-        other = sum(v for n, v in cpus if not n.startswith(pre))
+        # 측정 밖 컨테이너가 있는데 하나도 못 읽은 표본(nread 0 · unread > 0) = 그 표본의 측정 밖 CPU 결측(None — 0으로 평균에 넣지 않는다 · 루프 6 Opus 1) ·
+        # 측정 밖 컨테이너가 아예 없는 표본(로컬)은 0
+        other = None if unread and not nread else sum(v for n, v in cpus if not n.startswith(pre))
         mine = sum(v for n, v in cpus if n.startswith(pre))
         samples.append((x["t_ms"], other, busy, None if busy is None else busy - mine, unread, nread))
     gmax = judge.get("stats_max_gap_s", plan19.STATS_MAX_GAP_S) * 1000
@@ -310,13 +327,17 @@ def host_check(lines, windows, project, judge):
         xs = [s for s in samples if a <= s[0] <= b]
         n, g = _gap([s[0] for s in xs], a, b)
         mean = lambda i: statistics.fmean(v) if (v := [s[i] for s in xs if s[i] is not None]) else None  # noqa: E731
+        n_o, g_o = _gap([s[0] for s in xs if s[1] is not None], a, b)   # 측정 밖 CPU를 읽은 표본만(결측 표본을 뺀 간격 — 루프 6 Opus 1)
         w = {"n": n, "max_gap_ms": g, "other_cpu_mean": mean(1), "host_busy_mean": mean(2), "host_minus_project_mean": mean(3),
-             "unreadable": sum(s[4] for s in xs), "unreadable_samples": sum(1 for s in xs if s[4]), "other_readable": sum(s[5] for s in xs)}
+             "unreadable": sum(s[4] for s in xs), "unreadable_samples": sum(1 for s in xs if s[4]), "other_readable": sum(s[5] for s in xs),
+             "n_other": n_o, "max_gap_other_ms": g_o, "other_missing_samples": sum(1 for s in xs if s[1] is None)}
         out.append(w)
         if not n or g > gmax:
             reasons.append("host-sample-sparse")
         elif w["unreadable"] and not w["other_readable"]:
             reasons.append("host-unreadable")   # 측정 밖 CPU를 전부 못 읽음 — 상한 판정 불가(0으로 두고 통과시키지 않는다)
+        elif not n_o or g_o > gmax:
+            reasons.append("host-sample-sparse")   # 측정 밖 CPU를 읽은 표본이 성김 — 결측 표본 사이의 CPU를 모른다(하네스)
         elif w["other_cpu_mean"] > lim:
             reasons.append("host-busy")
     return {"windows": out, "limit": lim, "project": project}, sorted(set(reasons))
@@ -450,7 +471,10 @@ def rep_summary(d):
     reasons = [x for x in (d / "harness-reasons.txt").read_text().split("\n") if x] if (d / "harness-reasons.txt").exists() else []
     rows, bad = ([], 0)
     if (d / "rows19.log.gz").exists() or (d / "rows19.log").exists():
-        rows, bad = load_rows(d / "rows19.log")
+        try:
+            rows, bad = load_rows(d / "rows19.log")
+        except ArtifactCorrupt as e:   # 잘린 · 깨진 기록 = 하네스 무효(재측정 — 루프 6 codex 2) · 요약기 예외(summarize-failed — 캠페인 멈춤)가 아니다
+            reasons.append(f"artifact-corrupt:{e.args[0]}")
     else:
         reasons.append("rows-missing")
     summary = _read(d / "k6-summary.json")
@@ -626,6 +650,7 @@ def rep_summary(d):
         out["resource"] = resource_row(plan, out)
     if stage == "sse":
         out.update(sse_summary(d, plan, rows, srows, reasons))
+    reasons += [f"artifact-corrupt:{n}" for n in corrupt_json(d)]
     status = "ok"
     if viol:
         status = "defect:consistency"
@@ -714,7 +739,11 @@ def sse_summary(d, plan, rows, srows, reasons):
     if not opened or not (d / "sse-conns.jsonl").exists() or not (d / "sse-frames.jsonl.gz").exists():
         reasons.append("sse-missing")
         return {"sse": None, "sse_window_problems": o["sse_window_problems"]}
-    conns, frames = sse19.load_sse(d)
+    try:
+        conns, frames = sse19.load_sse(d)
+    except ArtifactCorrupt as e:   # 잘린 · 깨진 SSE 기록 = 하네스 무효(루프 6 codex 2)
+        reasons.append(f"artifact-corrupt:{e.args[0]}")
+        return {"sse": None, "sse_window_problems": o["sse_window_problems"]}
     op, opr = sse_open(conns, opened, plan["sse"]["conns"])
     reasons += opr
     ready = [c for c in conns if c.get("t_snap") is not None]
@@ -796,6 +825,8 @@ def warmup_check(summary, plan):
     """예열 k6 요약(warmup/k6-summary.json) ↔ 계획(plan.warmup 도착률 × 길이 — 하네스 리뷰 루프 5 codex 1): 조회 반복(iterations{scenario:view0}) ·
     보내지 못한 반복(dropped_iterations{scenario:view0}) · 누락 비율. 판정(checked)은 최대 계단 회차만(앱 CPU = plan19.cpu_max() — sse · tfind 포함):
     누락 비율 > WARMUP_DROP_MAX = short. 그 아래 계단은 기록만(작은 앱 CPU는 JIT 컴파일이 예열 CPU를 먹어 누락이 정상 — plan19 주석의 실측).
+    고르는 사용자(pick — 예열 쓰기 w/s × 길이 · 하네스 리뷰 루프 6 codex 1)도 같은 대조 · 같은 상한(pick 칸): 누락 비율 > 상한이거나 계획이 있는데 pick 반복 ·
+    누락 지표가 둘 다 없으면(실행을 확인하지 못함) short — 선점 · 해제 · 캐시 무효화 경로를 데우지 않은 셀을 다른 셀과 같은 조건으로 집계하지 않는다(M2).
     요약이 없거나 조회 반복 수가 없으면 missing."""
     w = plan.get("warmup") or {}
     planned = round(float(w.get("rate") or 0) * float(w.get("s") or 0))
@@ -805,8 +836,15 @@ def warmup_check(summary, plan):
     cpus = plan.get("cpus")
     checked = cpus is not None and float(cpus) >= float(plan19.cpu_max())
     frac = drop / planned if planned else None
+    p_planned = round(float(w.get("w") or 0) * float(w.get("s") or 0))
+    p_it = _mv(summary, "iterations{scenario:pick}", "count")
+    p_drop = _mv(summary, "dropped_iterations{scenario:pick}", "count")
+    p_frac = (p_drop or 0) / p_planned if p_planned else None
+    p_bad = bool(p_planned) and ((p_it is None and p_drop is None) or p_frac > lim)
+    pick = {"planned": p_planned, "iterations": p_it, "dropped": p_drop, "drop_frac": p_frac, "short": bool(checked and isinstance(summary, dict) and p_bad)}
+    view_short = bool(checked and it is not None and frac is not None and frac > lim)
     return {"planned": planned, "iterations": it, "dropped": drop, "drop_frac": frac, "limit": lim, "checked": checked,
-            "missing": not isinstance(summary, dict) or it is None, "short": bool(checked and it is not None and frac is not None and frac > lim)}
+            "missing": not isinstance(summary, dict) or it is None, "short": view_short or pick["short"], "pick": pick}
 
 
 def _gz_lines(p):
@@ -814,7 +852,7 @@ def _gz_lines(p):
     try:
         with gzip.open(p, "rt", errors="replace") as f:
             return f.read().splitlines()
-    except (OSError, EOFError):
+    except READ_ERRORS:   # 관측(GC 로그 — 판정 무관): 깨진 gzip(zlib.error 포함 — 루프 6 codex 2)도 결측
         return []
 
 

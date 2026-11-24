@@ -156,6 +156,9 @@ WARMUP_DROP_MAX = 0.15                 # codex 1 — 예열 k6의 보내지 못�
                                        #   overload_tolerated) · 그 아래 계단은 기록만(summary warmup). 근거(.164 예열 요약 실측 — Q/A 41 · 42 전 T 400 예열): 10코어 · 400/s 예열 누락 1.5% · 8.4% · 3.9%
                                        #   (smoke19-164f rep1 · rep2 · 164g) · sse 0% · 0.15% · identity 150/s 0.1% → 최대 8.4%의 약 1.8배. 작은 계단은 JIT 컴파일이 예열 CPU를 먹어
                                        #   누락이 정상(1코어 90~98% — 164c · 164e · 164f · 2코어 90%인 164c ttl1-bytes-gzip c2도 본부하 통과) — 판정하면 통과 계단이 늘 무효가 된다
+                                       #   고정(2026-11-24 · 하네스 리뷰 루프 6) — 같은 값을 예열 고르는 사용자(pick — 쓰기 WARMUP w/s × s)의 보내지 못한 반복 ÷ 계획에도 쓴다
+                                       #   (codex 1 — 같은 최대 계단 회차 · 같은 과부하 허용 · pick 지표가 없으면 short). 별도 값을 두지 않는 까닭: 예열 pick 누락 실측이 없어
+                                       #   근거 있는 다른 값을 정할 수 없고, '예열 부하가 계획대로 나갔나'는 조회와 같은 질문이다
 CONSISTENCY_KEYS = ("v_duplicate_hold_seats", "v_excess_hold_rows", "v_duplicate_confirmed_seats", "v_reserved_without_confirmed",
                     "v_confirmed_on_unreserved_seat", "v_held_without_hold", "v_hold_on_unheld_seat", "v_stale_held_seats", "v_over_limit_users",
                     "v_counter_mismatch")

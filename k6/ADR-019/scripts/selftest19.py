@@ -17,7 +17,8 @@ Q/A 31 판정 — 최소 D 추정 코어 · 헛선점 상한 · 동률 규칙 ·
 하네스 리뷰 루프 4(P1~P7 · Q/A 41 — 재개 때 기존 결함 = exit 9 · 선점 기록 누락 · 모호 좌석의 화면 나이 제외 · 지표 조회 실패 = 결측 · 일부 회차 통과 = 사람 확인 ·
 SSE 열기 창 표본 덮개 · 못 읽은 측정 밖 컨테이너 · 예열 = 잰 부하 · JIT · warm_ratio 관측) ·
 하네스 리뷰 루프 5(codex 1~3 · Opus 1 · 2 · OQ2 · OQ4 · Q/A 42 — 예열 실제 부하 · 측정 밖 CPU 전부 못 읽음 · SSE 창 시각 · 최대 계단만 모두 어김 표지 ·
-겹친 쓰기 구간 제외 · 과부하 회차 지표 결측 · T 300 · GC · 스로틀 관측)."""
+겹친 쓰기 구간 제외 · 과부하 회차 지표 결측 · T 300 · GC · 스로틀 관측) ·
+하네스 리뷰 루프 6(codex 1 · 2 · Opus 1 — 예열 고르는 사용자 대조 · 산출물 손상 = artifact-corrupt · 측정 밖 CPU 결측 표본)."""
 import copy
 import gzip
 import json
@@ -418,7 +419,7 @@ def decode_aggregate():
 
 
 # ---- 무효 분류 --------------------------------------------------------------------------------------------------------------------
-CASES = [("ok", "valid"), ("", "harness"), ("invalid:k6-conn-error,cond-config-mismatch", "env"), ("invalid:cond-config-mismatch", "harness"),
+CASES = [("ok", "valid"), ("", "harness"), ("invalid:artifact-corrupt:rows19.log.gz", "harness"), ("invalid:k6-conn-error,cond-config-mismatch", "env"), ("invalid:cond-config-mismatch", "harness"),
          ("invalid:pc-link-down", "env"), ("invalid:pc-mem-low", "env"), ("invalid:pc-link-missing", "harness"), ("defect:consistency", "defect"),
          ("invalid:summarize-failed", "harness"), ("invalid:k6-send-lag", "env"), ("invalid:k6-cpu-saturated,stats-sparse", "env"),
          ("invalid:sse-conn-error", "env"), ("invalid:sse-client-error", "harness"), ("invalid:stats-sparse,pc-sample-sparse", "harness"),
@@ -520,10 +521,8 @@ def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None, cpus=None)
     (d / "snap-after.json").write_text(json.dumps({"seat.seatmap.redis.failures": {"COUNT": 7.0}, "seat.seatmap.redis.failures{op:get}": {"COUNT": 5.0}}))
     if stage == "resource":
         (d / "decode.json").write_text(json.dumps({"samples": 2, "decode_ms_p50": 18.0, "decode_ms_p99": 22.0, "wire_bytes_p50": 54000, "shape_errors": []}))
-    (d / "warmup").mkdir()   # 예열 k6 요약(루프 5 codex 1) — 계획(잰 부하 × 30초) 그대로 보냄 · 누락 0
-    wn = round(plan["warmup"]["rate"] * plan["warmup"]["s"])
-    (d / "warmup" / "k6-summary.json").write_text(json.dumps({"metrics": {"iterations{scenario:view0}": {"values": {"count": wn}},
-                                                                        "dropped_iterations{scenario:view0}": {"values": {"count": 0}}}}))
+    (d / "warmup").mkdir()   # 예열 k6 요약(루프 5 codex 1 · 루프 6 codex 1 pick) — 계획(조회 = 잰 부하 × 30초 · pick = 5/s × 30초) 그대로 보냄 · 누락 0
+    (d / "warmup" / "k6-summary.json").write_text(json.dumps({"metrics": _warm_metrics(round(plan["warmup"]["rate"] * plan["warmup"]["s"]), 0)}))
     if tweak:
         tweak(d)
     return d
@@ -2096,7 +2095,7 @@ def p7_host_unreadable_other_container_is_dropped():
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", tweak=dash("llm-x-1")))
         eq(status, "invalid:host-unreadable", out.get("reasons"))
         hw = out["host"]["windows"][0]
-        near(hw["other_cpu_mean"], 0.0)
+        eq((hw["other_cpu_mean"], hw["n_other"]), (None, 0), hw)   # 전부 결측 — 0으로 두지 않는다(루프 6 Opus 1)
         eq(hw["unreadable"] > 0 and hw["unreadable"] == hw["n"], True, hw)
         _, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=dash("seatlab-db-1")))
         eq(status, "invalid:host-sample-sparse")
@@ -2225,9 +2224,15 @@ def p4c_metrics_missing_only_judged_metrics():
 
 
 # ---- 하네스 리뷰 루프 5(codex 1~3 · Opus 1 · 2 · OQ2 · OQ4 · Q/A 42 — T 300 · GC · 스로틀 관측) -----------------------------------------------
+def _warm_metrics(it, drop):
+    """예열 k6 요약 지표 — 조회(view0) it · drop · 고르는 사용자(pick)는 계획(WARMUP w × s) 그대로 · 누락 0(루프 6 codex 1 — 정상 fixture에 pick 지표)."""
+    pn = round(plan19.WARMUP["w"] * plan19.WARMUP["s"])
+    return {"iterations{scenario:view0}": {"values": {"count": it}}, "dropped_iterations{scenario:view0}": {"values": {"count": drop}},
+            "iterations{scenario:pick}": {"values": {"count": pn}}, "dropped_iterations{scenario:pick}": {"values": {"count": 0}}}
+
+
 def _warm_sum(it, drop):
-    return lambda d: (d / "warmup" / "k6-summary.json").write_text(json.dumps({"metrics": {
-        "iterations{scenario:view0}": {"values": {"count": it}}, "dropped_iterations{scenario:view0}": {"values": {"count": drop}}}}))
+    return lambda d: (d / "warmup" / "k6-summary.json").write_text(json.dumps({"metrics": _warm_metrics(it, drop)}))
 
 
 @test
@@ -2440,6 +2445,117 @@ def r5_gc_and_throttle_observed():
     st = src[src.index("start_stats19() {"):src.index("k6env_of() {")]
     assert "timeline-throttle.jsonl" in st and "${PROJECT19}-app-1 ${PROJECT19}-db-1" in st, st
     assert src.index("gclog19\n") < src.index("down19 >> \"$DIR/compose.log\" 2>&1 < /dev/null || hreason compose-down-failed\nif")
+
+
+# ---- 하네스 리뷰 루프 6(codex 1 · 2 · Opus 1 — 예열 pick · 산출물 손상 · 호스트 결측 표본) -----------------------------------------------------
+def _warm_pick(it, drop):
+    """예열 요약의 고르는 사용자 지표만 바꾼다(it · drop이 None이면 그 지표를 지운다)."""
+    def tw(d):
+        p = d / "warmup" / "k6-summary.json"
+        s = json.loads(p.read_text())
+        for k, v in (("iterations{scenario:pick}", it), ("dropped_iterations{scenario:pick}", drop)):
+            if v is None:
+                s["metrics"].pop(k, None)
+            else:
+                s["metrics"][k] = {"values": {"count": v}}
+        p.write_text(json.dumps(s))
+    return tw
+
+
+@test
+def r6_warmup_pick_missing():
+    """루프 6 codex 1: 예열 검사는 조회뿐 아니라 고르는 사용자(pick — 쓰기 5/s × 30초 = 150)도 계획 · 실행 · 누락을 대조 — 최대 계단 회차의 pick 누락 비율 >
+    WARMUP_DROP_MAX = warmup-short(통과 회차 = 하네스 무효 · 과부하 회차 = overload_tolerated) · pick 지표가 없으면 실행을 확인하지 못해 short · 그 아래 계단은 기록만."""
+    planned = plan19.WARMUP["w"] * plan19.WARMUP["s"]
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/n", cpus=10))
+        eq(status, "ok", out.get("reasons"))
+        p = out["warmup"]["pick"]
+        eq((p["planned"], p["iterations"], p["dropped"], p["short"]), (planned, planned, 0, False), p)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", cpus=10, tweak=_warm_pick(0, planned)))
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+        eq(summarize19.kind_of(status), "harness")
+        near(out["warmup"]["pick"]["drop_frac"], 1.0)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", cpus=10, tweak=lambda d: (_warm_pick(0, planned)(d), _slow(d))))
+        eq((status, out["overload_tolerated"]), ("ok", ["warmup-short"]), out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=_warm_pick(0, planned)))   # 앱 CPU 1 — 기록만
+        eq((status, out["warmup"]["checked"], out["warmup"]["pick"]["short"]), ("ok", False, False), out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/d", cpus=10, tweak=_warm_pick(planned - 15, 15)))   # 10% ≤ 15%
+        eq(status, "ok", out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/e", cpus=10, tweak=_warm_pick(None, None)))   # pick 지표 없음 — 실행 확인 불가
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+
+
+@test
+def r6_truncated_rows_retry():
+    """루프 6 codex 2: 측정 산출물 손상(잘린 · 깨진 gzip · UTF-8 아님 · 깨진 JSON)은 요약기 예외(summarize-failed — 캠페인 멈춤)가 아니라
+    하네스 무효 artifact-corrupt:<파일>(재측정 상한에 탄다)."""
+
+    def corrupt(name, data):
+        def tw(d):
+            (d / name).write_bytes(data(d) if callable(data) else data)
+        return tw
+
+    def half(name):
+        return lambda d: (d / name).read_bytes()[: len((d / name).read_bytes()) // 2]
+
+    def flip(name):
+        def f(d):
+            b = bytearray((d / name).read_bytes())
+            for i in range(20, min(len(b) - 8, 60)):
+                b[i] ^= 0xFF
+            return bytes(b)
+        return f
+    cases = [("rows19.log.gz", b"\x1f\x8b"), ("rows19.log.gz", half("rows19.log.gz")), ("rows19.log.gz", flip("rows19.log.gz")),
+             ("rows19.log.gz", gzip.compress(b"\xff\xfe\xfd\n"))]
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, (name, data) in enumerate(cases):
+            out, status = summarize19.rep_summary(make_rep(f"{tmp}/r{i}", tweak=corrupt(name, data)))
+            assert status.startswith("invalid:") and f"artifact-corrupt:{name}" in out["reasons"], (i, status)
+            eq(summarize19.kind_of(status), "harness")
+        for i, (name, data) in enumerate([("sse-frames.jsonl.gz", half("sse-frames.jsonl.gz")), ("sse-frames.jsonl.gz", b"\x1f\x8b"),
+                                          ("sse-conns.jsonl", lambda d: (d / "sse-conns.jsonl").read_bytes()[:-20])]):
+            out, status = summarize19.rep_summary(make_sse(f"{tmp}/s{i}", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=corrupt(name, data)))
+            assert status.startswith("invalid:") and f"artifact-corrupt:{name}" in out["reasons"], (i, status)
+            eq(summarize19.kind_of(status), "harness")
+        for name in ("k6-summary.json", "warmup/k6-summary.json", "db-dump.json"):
+            out, status = summarize19.rep_summary(make_rep(f"{tmp}/j{name.replace('/', '_')}", tweak=corrupt(name, half(name))))
+            assert f"artifact-corrupt:{name}" in out["reasons"], (name, status)
+        # gc.log.gz(관측 — 판정 무관)가 깨져도 예외 없이 결측으로
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/g", tweak=corrupt("gc.log.gz", flip("rows19.log.gz"))))
+        eq(status, "ok", out.get("reasons"))
+        # CLI: 요약기 예외(exit 3) 아님 · 마지막 줄 = invalid status
+        d = make_rep(f"{tmp}/cli", tweak=corrupt("rows19.log.gz", b"\x1f\x8b"))
+        r = subprocess.run([sys.executable, "-I", str(HERE / "summarize19.py"), "--rep", str(d)], capture_output=True, text=True)
+        eq((r.returncode, r.stdout.strip().splitlines()[-1].startswith("invalid:")), (0, True), r.stderr)
+
+
+@test
+def r6_host_unread_samples_are_missing():
+    """루프 6 Opus 1: 측정 밖 컨테이너가 있는데 하나도 못 읽은 표본(nread 0)은 0으로 평균에 넣지 않고 결측 — 창 평균은 읽은 표본만 ·
+    결측을 뺀 표본으로 간격 규칙(host-sample-sparse)을 다시 · 측정 밖 컨테이너가 아예 없는 표본(로컬)은 0."""
+    lines = []
+    for i in range(30):
+        lines.append({"t_ms": i * 1000, "stat": "cpu  %d 0 %d 0 0 0 0 0 0 0" % (1000 + i * 100, 1000 + i * 50), "ncpu": "16",
+                      "ctrs": [{"Name": "seatlab-app-1", "CPUPerc": "50%"}, {"Name": "x", "CPUPerc": "200%" if i % 2 == 0 else "--"}]})
+    judge = {"host_other_cpu_max": 1.0, "stats_max_gap_s": 10}
+    res, reasons = summarize19.host_check(lines, [(0, 29000)], "seatlab", judge)
+    w = res["windows"][0]
+    eq(reasons, ["host-busy"], w)   # 읽은 표본만 평균 = 2.0코어 > 1(0을 섞으면 1.0 — 상한을 넘지 않는 것처럼 보인다)
+    near(w["other_cpu_mean"], 2.0)
+    eq((w["other_missing_samples"], w["n_other"]), (15, 15), w)
+    # 결측을 빼면 간격 > 10초 → host-sample-sparse(읽은 표본 0 ~ 4초 · 이후 전부 못 읽음은 아님 — 6 ~ 18초 결측)
+    gap = [dict(x, ctrs=[x["ctrs"][0], {"Name": "x", "CPUPerc": "--" if 4000 < x["t_ms"] < 18000 else "30%"}]) for x in lines]
+    _, reasons = summarize19.host_check(gap, [(0, 29000)], "seatlab", judge)
+    eq(reasons, ["host-sample-sparse"])
+    # 측정 밖 컨테이너가 없는 표본(로컬) = 0 · 간격 그대로
+    loc = [dict(x, ctrs=[x["ctrs"][0]]) for x in lines]
+    res, reasons = summarize19.host_check(loc, [(0, 29000)], "seatlab", judge)
+    eq((reasons, res["windows"][0]["other_cpu_mean"]), ([], 0.0))
+    # 전부 못 읽음 = host-unreadable(환경 — 루프 5 그대로)
+    alld = [dict(x, ctrs=[x["ctrs"][0], {"Name": "x", "CPUPerc": "--"}]) for x in lines]
+    _, reasons = summarize19.host_check(alld, [(0, 29000)], "seatlab", judge)
+    eq(reasons, ["host-unreadable"])
 
 
 def main():

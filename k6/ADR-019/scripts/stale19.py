@@ -22,7 +22,15 @@ import bisect
 import gzip
 import json
 import sys
+import zlib
 from pathlib import Path
+
+# 산출물을 읽다 나는 손상 오류(하네스 리뷰 루프 6 codex 2): 잘린 gzip(EOFError) · 깨진 gzip(BadGzipFile ⊂ OSError · zlib.error) · UTF-8 아님(UnicodeDecodeError)
+READ_ERRORS = (OSError, EOFError, zlib.error, UnicodeDecodeError)
+
+
+class ArtifactCorrupt(Exception):
+    """측정 산출물 손상 — args[0] = 파일 이름. summarize19가 하네스 무효 artifact-corrupt:<파일>로 바꾼다(요약기 예외 = summarize-failed가 아니다 — 재측정 상한에 탄다)."""
 
 
 def pct(xs, q):
@@ -35,28 +43,33 @@ def pct(xs, q):
 
 
 def load_rows(path):
-    """rows19.log(.gz) → 행 목록. k6 --log-format=json 줄의 msg가 행 JSON이다. 깨진 줄은 bad로 센다."""
+    """rows19.log(.gz) → 행 목록. k6 --log-format=json 줄의 msg가 행 JSON이다. 깨진 줄은 bad로 센다 · 파일 자체를 끝까지 못 읽으면(잘린 · 깨진 gzip ·
+    UTF-8 아님) ArtifactCorrupt(파일 이름)."""
     p = Path(path)
     if not p.exists():
         gz = Path(str(p) + ".gz")
         p = gz if gz.exists() else p
     opener = gzip.open if str(p).endswith(".gz") else open
     rows, bad = [], 0
-    with opener(p, "rt") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                o = json.loads(line)
-                msg = o.get("msg") if isinstance(o, dict) and "msg" in o else None
-                r = json.loads(msg) if msg is not None else o
-                if isinstance(r, dict) and "k" in r:
-                    rows.append(r)
-                else:
-                    bad += 1
-            except (ValueError, TypeError):
+    try:
+        with opener(p, "rt") as f:
+            lines = f.read().splitlines()
+    except READ_ERRORS as e:
+        raise ArtifactCorrupt(p.name) from e
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            o = json.loads(line)
+            msg = o.get("msg") if isinstance(o, dict) and "msg" in o else None
+            r = json.loads(msg) if msg is not None else o
+            if isinstance(r, dict) and "k" in r:
+                rows.append(r)
+            else:
                 bad += 1
+        except (ValueError, TypeError):
+            bad += 1
     return rows, bad
 
 

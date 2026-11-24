@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from stale19 import load_rows, pct  # noqa: E402
+from stale19 import READ_ERRORS, ArtifactCorrupt, load_rows, pct  # noqa: E402
 
 
 class Conn:
@@ -232,11 +232,23 @@ def propagation(conns, frames, writes):
 
 
 def load_sse(rep_dir):
+    """sse-conns.jsonl · sse-frames.jsonl.gz → (연결 목록, 프레임 목록). 잘린 · 깨진 파일(gzip · UTF-8 · JSON 줄 · 객체 아닌 줄)은
+    ArtifactCorrupt(파일 이름 — 하네스 리뷰 루프 6 codex 2)."""
     d = Path(rep_dir)
-    conns = [json.loads(x) for x in (d / "sse-conns.jsonl").read_text().splitlines() if x.strip()]
-    with gzip.open(d / "sse-frames.jsonl.gz", "rt") as f:
-        frames = [json.loads(x) for x in f if x.strip()]
-    return conns, frames
+
+    def objs(name, read):
+        try:
+            out = [json.loads(x) for x in read().splitlines() if x.strip()]
+        except READ_ERRORS + (ValueError,) as e:
+            raise ArtifactCorrupt(name) from e
+        if not all(isinstance(x, dict) for x in out):
+            raise ArtifactCorrupt(name)
+        return out
+
+    def frames_text():
+        with gzip.open(d / "sse-frames.jsonl.gz", "rt") as f:
+            return f.read()
+    return objs("sse-conns.jsonl", (d / "sse-conns.jsonl").read_text), objs("sse-frames.jsonl.gz", frames_text)
 
 
 def analyze(rep_dir):
