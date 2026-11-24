@@ -69,6 +69,7 @@
 | 11-24 05:1x | 하네스 루프 2 수정 워커 회수(Opus · 04:51~05:08): L1~L11 · 새 시험 11개 수정 전 0/11 → 전체 53/53 · 메인 재실행 selftest 53/53 · 메인 재현 다시(P1 ok/False · P2 stale-unexplained · P3 stats-sparse · P5 ∞) · 새 고정 값 QUIET_MAX_S 180(옮김) · COLLECT_S 30 · SSE_MEM_WIN_S 10 · DECODE_GAP_S 2(옮김) · LINK_MB_S 125 · identity 회선 사용률 89.9%(150 그대로 — 사용자 보고) · run19 k6 백그라운드 · PID 파일 · SSE 대기 순서 바뀜(.164 스모크 필요) · 하네스 커밋 3a9eeb0a5 | 하네스 리뷰 루프 3 |
 | 11-24 05:3x | .164 재스모크 smoke19-164c(SHA 3a9eeb0a5 · 본측정 길이 120초 · 6회차 모두 ok · 바뀐 실행 순서(k6 PID · SSE 대기) 정상 · k6 PC CPU 약 10코어/24): none-gzip c10 · 500/s **못 버팀**(조회 p99 3.6s · 선점 3.4s · 앱 CPU 9.99) · none-gzip c1 못 버팀(예상 · 과부하 허용 사유 4) · ttl1-bytes-gzip c2 통과(p99 69ms · 앱 0.27코어) · redis5-objects c10 못 버팀(p99 4.6s) · event-bytes-identity c10 · 150/s 통과(p99 27ms) · SSE 500 정상(전파 p99 37ms · 75,500 모두 · 연결당 3.5MiB) → T 찾기(30초 계단)의 500 통과는 짧은 부하에서만 → 사용자 '400으로 낮추고 진행 · 500의 문제를 기록' → **재합의 5(Q/A 34): T = 400** · plan19 T_RATE 400 · selftest 기대값(T에서 나온 값) 갱신 53/53 · 커밋 dfc792abd | 400 확인 회차 |
 | 11-24 05:5x | T 400 확인 smoke19-164d(SHA 7d2cd981f · none-gzip · 400/s × 120초): **10코어 통과**(조회 p99 24.7ms · 선점 p99 6.8ms · 앱 CPU 6.1 · DB 1.7 · 헛선점 31.8%) · 8코어 못 버팀(조회 p99 10.7s · 앱 7.96 꽉 참 — 10코어 평균 6.1코어인데 8코어에서 무너짐: 순간 수요가 평균보다 큼) → T 400 성립 · 캐시 없음 c(T)는 10 근처 | 하네스 리뷰 루프 3(마지막) |
+| 11-24 06:2x | 하네스 리뷰 루프 3 packet(scratchpad/adr019m/hv3 · **리뷰한 SHA dfc792abd** · 누적 5,005줄 + 수정분 1,302줄 · 가림 0) → codex high 8(높음 3 · 중간 5) ∥ Opus(353,794 토큰) 문서 1(T 500 표기 남음) + OQ 3(최대 계단 일부 어김 처리 · 호스트 감시 없음 · 2%p 잡음) · 메인 재현(scratchpad/hv3repro/repro.py): 스모크 100/s 회차가 계단에 섞여 c_t 1 · D 400(rate 100) · 기준 헛선점 None → no-candidate · 정합성 v_* null · 없음 → 위반 {} · 쓰기 응답 역전 → write_record ok False · 두 필드 맵 → shape_error None · 창 밖 PC 표본 → pc-mem-low — **6건 모두 재현**(SSE 파싱 예외 · client_p99 명칭은 코드로 확인) · 사용자 결정(규칙 최대 3 도달): Q/A 35 고치고 루프 4 · 36 최대 계단 일부 어김 = 표지 · 사람 확인 · 37 호스트 읽기 감시(측정 밖 1코어 넘으면 환경 무효) · 38 헛선점 허용 +4%p | 수정 워커 |
 
 ## 리뷰 ledger
 
@@ -115,6 +116,7 @@
 | OQ-8 | 8 | opus OQ1 | build.gradle.kts:68 | 메인 grep 0 | 검증 | 답 | 정리 |
 | K1~K15 | h1 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv1/audit/triage.md) | 실행 7(K1 · K2 · K3 · K4 · K5 · K9 · K10) · 코드로만 7 · 시험 공백 1 | 데이터 · 계약 · 검증 | 채택 — 하네스 루프 1 | fixed(83eee1149) |
 | L1~L11 | h2 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv2/audit/triage.md + 감사 보완) | 실행 4 · 코드로 7 | 데이터 · 계약 · 검증 · 가용성 | 채택 — 하네스 루프 2 | fixed(3a9eeb0a5) |
+| N1~N10 | h3 | codex 1~8 · opus F1 · OQ1~3 | (codex 원문 scratchpad/adr019m/hv3/res/codex.md · 재현 hv3repro) | 실행 6 · 코드로 2 · 문서 1 · 사용자 결정 3 | 데이터 · 검증 · 계약 · 문서 | 채택 — 하네스 루프 3 · Q/A 35~38 | open |
 
 ## 생략한 검증
 
