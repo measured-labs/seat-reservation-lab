@@ -75,6 +75,7 @@
 | 11-24 15:1x | .164 확인 smoke19-164e(SHA cf1f55421 · 호스트 감시 처음 실행): 3회차 모두 ok · 호스트 감시 정상(측정 밖 컨테이너 CPU 평균 0.005 · 표본 28~33 · 최대 간격 5.2s) · **none-gzip 10코어 · 400/s 실패**(선점 p99 > 100ms · 조회 p99 449ms · 앱 CPU 6.88) — smoke19-164d의 통과와 갈림 · ttl1-bytes-gzip 1코어 · 400/s 못 버팀(p99 60s · 앱 1.0) · SSE 500 ok → 사용자 결정 Q/A 39(T 300) · 40(고치고 루프 5) | 수정 워커 |
 | 11-24 15:3x | 사용자 "400이 안 되는 게 이해가 안 된다" → 메인 조사(기존 기록 · 읽기만): 164e 앱 CPU 첫 10표본(약 40초) 7.5~10.1 → 이후 6.0~6.3(164d와 같음) · DB 2.2~2.9 → 1.7 · jvm.gc.pause 합계 수 ms · Hikari 최대 10 · 라이브 스레드 164d 74 ↔ 164e 190(시작 적체) → 원인 = 시작 과도(예열 50/s × 20초 부족 추정 · 판정 제외 10초보다 김) · T 300은 문제를 감춤 → 워커에 T 변경 보류 지시 · 사용자 결정 Q/A 41(T 400 유지 + 예열 T로 30초 · 판정 제외 20초) → 워커에 추가 지시 | 워커 진행 중 |
 | 11-24 15:4x | 사용자 "예열 즉 핫스팟이 필요하다는 거잖아 — JVM 핫스팟 필요성도 이번 데이터로 알 수 있을 것" → 메인: 시작 과도는 JIT와 맞는 모양이지만 같은 구간 DB CPU도 올라 원인을 가를 수 없음 · 관측 추가(판정 무관): 회차마다 jvm.compilation.time 예열 · 부하 전후 증가량 + 앱 CPU warm_ratio(워커에 지시) · 통제 실험(예열 없음 / 있음 / CDS · AOT)은 ADR-019 밖이라 NEXT 후보 | 워커 진행 중 |
+| 11-24 15:4x | 하네스 루프 4 수정 워커 회수(Opus · 15:04~15:31): P1~P7 · Q/A 41(예열 = 그 셀의 잰 부하 · 30초 · RES_WARM_S 20 · sse · tfind 예열 400/s) · JIT 관측(jvm.compilation.time 예열 전 · 뒤 스냅숏 · warm_ratio — 판정 무관) · T 400 그대로 · 새 시험 9 수정 전 실패 → 74/74 · 메인 재실행 74/74 · 메인 재현 다시(R2 hold-rows-missing · R3 late 0 · R4 None) · 예산 7.47~16.0h · 예열은 시드 전이라 홀드 TTL과 무관 · c=1 예열 뒤 quiet 길이는 .164로 확인 필요 · 하네스 커밋 603b7c81a | .164 확인(400 × 2 · c1 quiet · sse) |
 
 ## 리뷰 ledger
 
@@ -122,7 +123,7 @@
 | K1~K15 | h1 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv1/audit/triage.md) | 실행 7(K1 · K2 · K3 · K4 · K5 · K9 · K10) · 코드로만 7 · 시험 공백 1 | 데이터 · 계약 · 검증 | 채택 — 하네스 루프 1 | fixed(83eee1149) |
 | L1~L11 | h2 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv2/audit/triage.md + 감사 보완) | 실행 4 · 코드로 7 | 데이터 · 계약 · 검증 · 가용성 | 채택 — 하네스 루프 2 | fixed(3a9eeb0a5) |
 | N1~N10 | h3 | codex 1~8 · opus F1 · OQ1~3 | (codex 원문 scratchpad/adr019m/hv3/res/codex.md · 재현 hv3repro) | 실행 6 · 코드로 2 · 문서 1 · 사용자 결정 3 | 데이터 · 검증 · 계약 · 문서 | 채택 — 하네스 루프 3 · Q/A 35~38 | fixed(f1a73de5b) |
-| P1~P7 | h4 | codex 1~4 · opus 1~3 | (codex scratchpad/adr019m/hv4/res/codex.md · opus 회수 보고 · 재현 hv4repro) | 실행 3 · 코드로 4 | 계약 · 데이터 · 검증 · 가용성 | 채택 — 하네스 루프 4 | open |
+| P1~P7 | h4 | codex 1~4 · opus 1~3 | (codex scratchpad/adr019m/hv4/res/codex.md · opus 회수 보고 · 재현 hv4repro) | 실행 3 · 코드로 4 | 계약 · 데이터 · 검증 · 가용성 | 채택 — 하네스 루프 4 | fixed(603b7c81a) |
 
 ## 생략한 검증
 
