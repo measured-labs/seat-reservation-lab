@@ -81,6 +81,7 @@
 | 11-24 16:4x | .164 재확인 smoke19-164g(SHA 9c75910e8): 3회차 모두 ok · 지표 결측 0(인코딩 수정 확인) · none-gzip 10코어 · 400/s **실패**(조회 p99 1.1s · 부하 중간 07:17:55 UTC부터 앱 CPU 6.2 → 10 · DB 1.8 → 3.0 · 측정 밖 0 · 커널 오류 없음 · sar 부하 평균만 상승) · redis1-bytes-identity 150/s 통과(p99 97ms) · SSE ok → 400/s 누적 5번 중 3 통과 · 2 실패 · 하네스 리뷰 루프 5(scratchpad/adr019m/hv5 · **리뷰한 SHA adee620be**) codex 3(높음 2) ∥ Opus(304,165 토큰) 2 + OQ 4 · 메인 재현(hv5repro): 겹친 해제 뒤 선점 → late 1 · sse-window 없음 → ok · c1 3회 통과 · c10 3회 어김 → max-fail(표지 없음) — 3건 재현 · 예열 실제 부하 미확인 · 측정 밖 CPU 전부 못 읽음 통과는 코드로 확인 · 사용자 결정 Q/A 42(T 300 · GC 로그 · 스로틀 관측) · 43(고치고 루프 6 · CS 이슈 정리) · 사용자 질문 '큰 GC 주기와 통신이 겹쳐 CPU 피크 → 스레드 문제 · 코어를 늘려야?' → 답: CPU 여유(헤드룸) 부족 — 해법은 코어 증설 · 할당 줄이기(바이트 캐시) · GC 조정 · 부하 분산 중 하나(가설 미확정 — GC 로그로 확인) | 수정 워커 |
 | 11-24 17:3x | 하네스 루프 5 수정 워커 회수(Opus · 16:57~17:26): Q1~Q6 · T 300 · GC 로그(docker exec cat /dev/shm/gc.log — 측정 앱만) · 스로틀(호스트 cgroup cpu.stat 읽기만) · 새 시험 8 수정 전 0/8 → 84/84 · 메인 재실행 84/84 · 메인 재현 다시(겹친 쓰기 late 0 · sse-window-missing · 최대 계단만 어김 verdict 사실대로) · 새 고정 WARMUP_DROP_MAX 0.15(최대 계단 회차만 판정 — 실측 1.5~8.4% · 작은 계단은 JIT로 90%+ 누락이 정상) · 표 숫자 소수 첫째 자리 · 커밋 005d6bdf2 | .164 확인(300 × 2 · GC · 스로틀) |
 | 11-24 17:5x | .164 확인 smoke19-164h(SHA 425714e73): 3회차 모두 ok · **none-gzip 10코어 · 300/s 2번 통과**(조회 p99 22.6 · 23.1ms · 앱 CPU 4.06 · 4.12 · 스로틀 0) · GC 로그 수집 정상(판정 구간 minor 67~68 · major 0~1 · 최대 정지 0.04ms) · 스로틀 수집 정상 · ttl1-bytes-gzip 1코어 · 300/s 못 버팀(스로틀 1,294번 · 합계 약 1,839초 · 예열 누락 94%) — CS-1의 '쿼터에 걸려 멈춤'이 숫자로 보임 | 하네스 리뷰 루프 6 |
+| 11-24 18:2x | 하네스 리뷰 루프 6 packet(scratchpad/adr019m/hv6 · **리뷰한 SHA 005d6bdf2** · 누적 6,610 + 수정분 1,194 · 가림 0) → codex high 2(중간) ∥ Opus(300,436 토큰) 낮음 1 + OQ 2 · 메인 재현(hv6repro): 잘린 rows19.log.gz → 요약기 EOFError(→ summarize-failed → 캠페인 중단) 재현 · 예열 pick 미확인 · 측정 밖 CPU 일부 표본 0 처리는 코드로 확인 · OQ1(v_counter_mismatch 조건부) = smoke19-164h consistency 읽힘(unreadable []) → 닫음 · OQ2(예열 누락 상한 근거 T 300) = 164h 예열 누락 0 · 0.6% → 닫음 · 사용자 결정 '고치고 고친 곳만 재점검 후 닫음'(user override — 지적 12 → 7 → 5 → 3 · 높음 0) | 수정 워커 |
 
 ## 리뷰 ledger
 
@@ -130,6 +131,7 @@
 | N1~N10 | h3 | codex 1~8 · opus F1 · OQ1~3 | (codex 원문 scratchpad/adr019m/hv3/res/codex.md · 재현 hv3repro) | 실행 6 · 코드로 2 · 문서 1 · 사용자 결정 3 | 데이터 · 검증 · 계약 · 문서 | 채택 — 하네스 루프 3 · Q/A 35~38 | fixed(f1a73de5b) |
 | P1~P7 | h4 | codex 1~4 · opus 1~3 | (codex scratchpad/adr019m/hv4/res/codex.md · opus 회수 보고 · 재현 hv4repro) | 실행 3 · 코드로 4 | 계약 · 데이터 · 검증 · 가용성 | 채택 — 하네스 루프 4 | fixed(603b7c81a) |
 | Q1~Q7 | h5 | codex 1~3 · opus 1~2 · OQ 2 · 4 | (codex scratchpad/adr019m/hv5/res/codex.md · opus 회수 · 재현 hv5repro) | 실행 3 · 코드로 4 | 검증 · 데이터 | 채택 — 하네스 루프 5 | fixed(005d6bdf2) |
+| R1~R3 | h6 | codex 1~2 · opus 1 | (codex scratchpad/adr019m/hv6/res/codex.md · 재현 hv6repro) | 실행 1 · 코드로 2 | 데이터 · 검증 | 채택 — 하네스 루프 6(마지막 · 재점검 후 닫음) | open |
 
 ## CS 이슈
 
