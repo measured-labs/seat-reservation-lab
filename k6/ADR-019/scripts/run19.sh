@@ -268,20 +268,32 @@ abort19() {
   down19 >> "$DIR/compose.log" 2>&1 < /dev/null || hreason compose-down-failed
   finish19 "invalid:$1"; exit 0
 }
-proc_ticks19() {   # 인자: PID 파일 → "누적 CPU 시작시각" — 누적 CPU = utime + stime jiffies(/proc/<pid>/stat 14 · 15번째 칸) · 시작 시각 = 22번째 칸(부팅 뒤 jiffies —
-  # PID 재사용 판별 · 재점검 PC 5). 이름(괄호)에 공백 · 괄호가 들 수 있어 마지막 ') ' 뒤에서 센다(3번째 칸 = $1). 없거나 못 읽으면 "null null". 읽기만
-  local p f; p=$(cat "$1" 2>/dev/null)
+proc_ticks19() {   # 인자: PID 파일("PID 시작시각" — pidfile19) → "누적 CPU 시작시각" — 누적 CPU = utime + stime jiffies(/proc/<pid>/stat 14 · 15번째 칸) · 시작 시각 =
+  # 22번째 칸(부팅 뒤 jiffies — PID 재사용 판별 · 재점검 PC 5). 이름(괄호)에 공백 · 괄호가 들 수 있어 마지막 ') ' 뒤에서 센다(3번째 칸 = $1). 없거나 못 읽으면 "null null".
+  # PID 파일에 적은 시작 시각과 지금 시작 시각이 다르면(그 PID가 다른 프로세스로 재사용됨 — 재점검 PC 2-5) "null null". 읽기만
+  local p s0 f; { read -r p s0 < "$1"; } 2>/dev/null
   [[ "$p" =~ ^[0-9]+$ ]] || { echo null null; return; }
   f=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null)
-  awk '{ if (NF >= 20 && $12 ~ /^[0-9]+$/ && $13 ~ /^[0-9]+$/ && $20 ~ /^[0-9]+$/) print $12 + $13, $20; else print "null null" }' <<< "${f:-x}"
+  awk -v s0="$s0" '{ if (NF >= 20 && $12 ~ /^[0-9]+$/ && $13 ~ /^[0-9]+$/ && $20 ~ /^[0-9]+$/ && (s0 == "" || s0 == $20)) print $12 + $13, $20; else print "null null" }' <<< "${f:-x}"
+}
+pidfile19() {   # 인자: PID 파일 PID — "PID 시작시각"(/proc/<pid>/stat 22번째 칸 — 방금 띄운 자식이라 아직 거두지 않아 PID가 그 프로세스 것) · temp + mv 교체
+  # (표본기가 반쯤 쓴 줄을 읽지 않게). 시작 시각을 못 읽으면 PID만(표본기는 대조 없이 — 이전 동작)
+  local s; s=$(sed 's/.*) //' "/proc/$2/stat" 2>/dev/null | awk '$20 ~ /^[0-9]+$/ { print $20 }')
+  printf '%s %s\n' "$2" "$s" > "$1.tmp" && mv -f "$1.tmp" "$1"
 }
 k6pid_line19() {   # 인자: k6 PID 파일 — 실행기가 띄운 k6의 PID로 PC 표본 한 줄(lib14 client_line14 · 하네스 리뷰 루프 2 L5: 이름으로 고르지 않는다). 없거나 끝났으면 k6 값 null
   # PC 감시(Q/A 44 — 읽기만): 같은 줄에 PC 전체 CPU 누적(/proc/stat 첫 cpu 줄) · 코어 수 · 측정 프로세스 누적 CPU(k6_ticks · sse_ticks — 실행기가 띄운 k6 · sse19의
   # PID 파일 — 이 PC의 다른 프로세스에는 아무 명령도 보내지 않는다 · kill -0은 실행기가 띄운 k6가 살아 있는지 확인만) → summarize19 pc_check
-  local p line st nc kt ks stt sts; p=$(cat "$1" 2>/dev/null)
-  if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then line=$(client_line14 "$p")
-  else line="{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}"; fi
-  st=$(head -1 /proc/stat 2>/dev/null); read -r kt ks <<< "$(proc_ticks19 "$1")"; read -r stt sts <<< "$(proc_ticks19 "${SSE_PIDF:-}")"
+  # PID 재사용(재점검 PC 2-5): PID 파일에 적은 시작 시각과 다르면 그 PID는 다른 프로세스 — kill -0 · ps(client_line14)가 그것을 볼 수 있으니 k6 칸을 null로 둔다
+  # (ps 뒤 한 번 더 대조 — 그 사이 재사용). 표본기는 읽기만이라 다른 프로세스를 봐도 해는 없다
+  local p s0 line="" st nc kt ks stt sts; { read -r p s0 < "$1"; } 2>/dev/null
+  read -r kt ks <<< "$(proc_ticks19 "$1")"
+  if [[ "$p" =~ ^[0-9]+$ ]] && [[ -z "$s0" || "$ks" == "$s0" ]] && kill -0 "$p" 2>/dev/null; then
+    line=$(client_line14 "$p")
+    [[ -z "$s0" || "$(proc_ticks19 "$1" | cut -d' ' -f2)" == "$s0" ]] || { line=""; kt=null; ks=null; }
+  fi
+  [[ -n "$line" ]] || line="{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}"
+  st=$(head -1 /proc/stat 2>/dev/null); read -r stt sts <<< "$(proc_ticks19 "${SSE_PIDF:-}")"
   nc=$(grep -c '^cpu[0-9]' /proc/stat 2>/dev/null)
   jq -c --arg st "$st" --arg nc "$nc" --argjson kt "${kt:-null}" --argjson ks "${ks:-null}" --argjson stt "${stt:-null}" --argjson sts "${sts:-null}" \
     '. + {stat: (if ($st | startswith("cpu ")) then $st else null end), ncpu: ($nc | tonumber? // null), k6_ticks: $kt, k6_start: $ks, sse_ticks: $stt, sse_start: $sts}' <<< "$line" 2>/dev/null \
@@ -333,7 +345,7 @@ k6env_of() {   # 인자: 덮을 KEY=VALUE … → k6에 넘길 env 배열(K6_RUN
 k6run19() {   # 측정 k6 실행 — PID를 K6_PIDF에 적어 PC 표본기가 그 프로세스를 잰다(L5) · K6_EXIT
   env "${K6_RUN[@]}" CLOCK_OFFSET_MS="$OFF_MS" BASE_URL="$BASE_URL" OUT_DIR="$DIR" \
     "$K6_BIN" run --quiet --log-format=json --console-output="$DIR/rows19.log" "$K6_SCRIPT" > "$DIR/k6-stdout.log" 2>&1 < /dev/null &
-  K6_PID=$!; echo "$K6_PID" > "$K6_PIDF"
+  K6_PID=$!; pidfile19 "$K6_PIDF" "$K6_PID"
   wait "$K6_PID"; K6_EXIT=$?; K6_PID=""; rm -f "$K6_PIDF"
 }
 dump19() { dbj <<'SQL'
@@ -438,7 +450,7 @@ if [[ "$STAGE" == sse ]]; then
   MAXS=$(awk -v n="$SSE_N" -v r="$SSE_R" -v t="$SSE_TO" -v w="$SSE_W" -v s="$SSE_SETTLE" 'BEGIN { printf "%d", n / r + t + w + s + 120 }')
   python3 -I "$S19/sse19.py" run --url "$BASE_URL" --schedule 1 --conns "$SSE_N" --rate "$SSE_R" --open-timeout "$SSE_TO" --out "$DIR" \
     --offset-ms "$OFF_MS" --stop-file "$STOPF" --max-s "$MAXS" > "$DIR/sse19.log" 2>&1 < /dev/null &
-  SSE_PID=$!; echo "$SSE_PID" > "$SSE_PIDF"
+  SSE_PID=$!; pidfile19 "$SSE_PIDF" "$SSE_PID"
   deadline=$(( $(date +%s) + MAXS ))
   while [[ ! -s "$DIR/sse-opened.json" ]] && kill -0 "$SSE_PID" 2>/dev/null && (( $(date +%s) < deadline )); do sleep 1; done
   [[ -s "$DIR/sse-opened.json" ]] || hreason sse-open-missing

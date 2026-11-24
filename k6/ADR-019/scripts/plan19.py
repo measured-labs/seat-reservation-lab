@@ -149,7 +149,7 @@ COLLECT_S = 30                         # 부하 뒤 덤프까지의 수집 몫(�
 HOST_OTHER_CPU_MAX = 1.0               # Q/A 37 — 측정 밖 컨테이너(.164 docker stats 전체 중 이 프로젝트 밖) CPU 합의 판정 구간 평균 상한(코어). 넘으면 환경 무효 host-busy.
                                        #   평균인 까닭: 측정을 흔드는 것은 판정 구간 동안 빼앗긴 CPU 총량이고, docker stats 한 표본의 순간 튐(p90)은 표본 30개 안팎에서 흔들린다
 PC_OTHER_CPU_MAX = 2.0                 # 고정(2026-11-24 · Q/A 44) — PC 쪽 짝(Q/A 37): 판정 구간(host_check와 같은 창) PC 표본 사이 PC 전체 바쁨(/proc/stat 차분) − 측정
-                                       #   프로세스(k6 · sse19 누적 CPU 차분 — 믿을 수 없는 구간은 결측)의 시간 가중 평균 상한(코어 — 24코어 PC). 넘으면 환경 무효 pc-busy(계단 통과와 무관 — 과부하 허용 대상 아님).
+                                       #   프로세스(k6 · sse19 누적 CPU 차분 — 믿을 수 없는 구간이 창과 겹치면 pc-sample-sparse · 재점검 PC 2)의 시간 가중 평균 상한(코어 — 24코어 PC). 넘으면 환경 무효 pc-busy(계단 통과와 무관 — 과부하 허용 대상 아님).
                                        #   기본값 2코어는 메인이 정함 — 조용한 PC 기준선을 재고 고정 커밋에서 확정(smoke19-164i: PC 부하 평균 43~65일 때 bytes-gzip 4셀이 PC 탓 실패)
 WRITE_AMBIGUOUS_MAX = 0.05             # codex 4 — 쓰기 기록 대조에서 커밋 순서가 모호한 좌석(같은 좌석의 쓰기 구간이 겹침) ÷ 쓴 좌석 상한(SAMPLE_MISSING_MAX와 같은 5%).
                                        #   넘으면 하네스 무효 write-record-ambiguous(대조가 좌석 대부분을 확인하지 못함)

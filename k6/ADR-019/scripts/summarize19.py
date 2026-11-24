@@ -343,6 +343,9 @@ def host_check(lines, windows, project, judge):
     return {"windows": out, "limit": lim, "project": project}, sorted(set(reasons))
 
 
+PC_NEG_TOL = 0.25   # 측정 밖 몫 음수 허용(코어 — 재점검 PC 2): 이 이상의 작은 음수는 읽는 순간 어긋남으로 보고 0 · 그보다 작으면 믿을 수 없는 구간
+
+
 def _may_live(life, a, b):
     """측정 프로세스(실행기가 띄운 k6 · sse19)가 PC 표본 시각 a ~ b 사이 어느 때든 살아 있을(PID 파일이 있을) 수 있는가(재점검 PC 1 · 2).
     life = (띄우기 직전 PC ms, 끝나고 wait한 뒤 PC ms) — run19가 PID 파일을 적고 지우는 시점이 이 둘 사이(k6 = k6-window.json t0_ms · t1_ms ·
@@ -352,7 +355,8 @@ def _may_live(life, a, b):
 
 def _ticks_delta(prev, cur, key, life, t0, t1):
     """측정 프로세스 누적 CPU(utime + stime jiffies — run19 k6pid_line19의 k6_ticks · sse_ticks) 두 표본(t0 · t1) 사이 차분 · 믿을 수 없으면 None(결측 — 재점검 PC 1 · 2 · 5).
-    · 앞뒤 모두 값: 시작 시각 칸(k6_start · sse_start — /proc/<pid>/stat 22번째)이 다르면(PID 재사용 · 다른 프로세스) 결측 · 누적값이 줄면(되감김) 결측 · 아니면 차분.
+    · 앞뒤 모두 값: 시작 시각 칸(k6_start · sse_start — /proc/<pid>/stat 22번째)이 다르면(PID 재사용 · 다른 프로세스) 결측 · 양쪽 다 없고 살아 있을 수 있으면
+      같은 프로세스인지 모른다(결측 — 재점검 PC 2-5) · 누적값이 줄면(되감김) 결측 · 아니면 차분.
     · 앞만 없음: 앞 표본 때 아직 안 떴음이 분명할 때만(앞 표본 시각 + 1초 < 띄운 시각) 뒤 값 전체(그 사이에 시작) · 아니면 결측(앞 표본 때 살아 있었는데 못 읽음 —
       뒤 값 전체를 빼면 과거 몫까지 뺀다).
     · 뒤만 없음: 그 사이에 끝났거나 못 읽음 — 마지막 몫을 모른다(결측 · 0으로 빼지 않는다).
@@ -361,6 +365,8 @@ def _ticks_delta(prev, cur, key, life, t0, t1):
     ci, pi = isinstance(c, int) and not isinstance(c, bool), isinstance(p, int) and not isinstance(p, bool)
     if ci and pi:
         sk = key.replace("_ticks", "_start")
+        if cur.get(sk) is None and prev.get(sk) is None and _may_live(life, t0, t1):
+            return None
         return c - p if cur.get(sk) == prev.get(sk) and c >= p else None
     if ci:
         return None if _may_live(life, t0, t0) else c
@@ -373,15 +379,20 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
     """PC 감시(Q/A 44 — Q/A 37의 PC 쪽 짝 · 읽기만): timeline-client.jsonl 표본(5초)의 stat('/proc/stat' 첫 cpu 줄) · ncpu · k6_ticks · k6_start · sse_ticks · sse_start.
     구간(이웃한 두 표본 사이) PC 전체 바쁨 코어 = (1 − Δidle ÷ Δtotal) × ncpu · 측정 프로세스 코어 = Δ누적 CPU ÷ (Δtotal ÷ ncpu)(k6 · sse19 — 시계 대신 같은 /proc/stat의
     코어당 jiffies를 시간 축으로 쓴다 · date -Is는 1초 해상도). 측정 밖 = 바쁨 − k6 − sse19(표본기 · ssh · OS 포함).
-    **차분을 믿을 수 없는 구간은 0으로 계산하지 않고 결측 구간으로 뺀다**(재점검 PC 1 ~ 5): Δtotal ≤ 0 · 앞뒤 ncpu 다름 · 측정 프로세스 누적 CPU를 믿을 수 없음
-    (_ticks_delta — k6 수명 = k6win · sse19 수명 = sse_life · None = 그 프로세스 없음) · 측정 밖 몫이 음수.
-    판정 구간 = host_check와 같은 창(resource · tfind 계단마다 · sse 쓰기 창 + 열기 창) · 평균에 넣는 구간 = 두 끝이 모두 창 안이고 결측이 아닌 구간(덮은 구간).
-    · 덮지 못한 시간(창 시작 ~ 첫 덮은 구간 · 덮은 구간 사이(결측 구간 포함) · 마지막 덮은 구간 ~ 창 끝)의 최대 > PC_SAMPLE_MAX_GAP_S 또는 덮은 구간 0
-      = 하네스 무효 pc-sample-sparse(coverage와 같은 사유)
-    · 측정 밖 시간 가중 평균(측정 밖 코어 × 구간 길이 합 ÷ 덮은 길이 합 — 길이 = 코어당 jiffies) > PC_OTHER_CPU_MAX = 환경 무효 pc-busy
+    믿을 수 없는 구간: Δtotal ≤ 0 · 앞뒤 ncpu 다름 · 측정 프로세스 누적 CPU를 믿을 수 없음(_ticks_delta — k6 수명 = k6win · sse19 수명 = sse_life · None = 그 프로세스 없음) ·
+    측정 밖 몫 < −PC_NEG_TOL(−0.25코어 — 그 이상의 작은 음수는 0으로 자른다).
+    판정 구간 = host_check와 같은 창(resource · tfind 계단마다 · sse 쓰기 창 + 열기 창). 창마다(재점검 PC 2 — 결측을 메우지 않고 단순 · 엄격하게):
+    · 창과 겹치는 구간 중 믿을 수 없는 구간이 하나라도 있으면 하네스 무효 pc-sample-sparse(결측 구간을 평균에서 빼고 통과시키면 그 안에 몰린 측정 밖 부하를 놓친다).
+      예외 하나: 창 경계에 걸친 구간이 측정 프로세스 누적 CPU만 모르고 그 프로세스가 그 구간 안에서 뜨거나 끝났으면(수명 경계가 구간 안 — 실행기가 k6를 창 시작에 띄우고
+      창 끝 뒤에 거둔다 · sse 쓰기 창은 k6 수명 그 자체라 꼬리 구간은 늘 뒤 값이 없다) 그 구간의 창 안 시간은 덮이지 않은 시간(아래 간격 규칙).
+    · 창 경계에 걸친 구간은 창 안 시간 비율만큼 평균에 넣는다(가정: 구간 안 사용이 고르다 — 표본 간격 ≤ PC_SAMPLE_MAX_GAP_S라 몰림의 폭이 그 안).
+    · 덮지 못한 시간(창 머리 · 꼬리 · 덮은 구간 사이)의 최대 또는 창과 겹치는 한 구간의 길이 > PC_SAMPLE_MAX_GAP_S 또는 덮은 구간 0 = 하네스 무효 pc-sample-sparse
+      (coverage와 같은 사유 — 한 구간이 길면 그 안 부하를 고르게 펴 버린다).
+    · 측정 밖 시간 가중 평균(측정 밖 코어 × 가중 합 ÷ 가중 합 — 가중 = 코어당 jiffies × 창 안 비율) > PC_OTHER_CPU_MAX = 환경 무효 pc-busy
       (계단 통과 여부와 무관 — 과부하 허용 대상 아님)
     · 파일 전체에 읽히는 /proc/stat 칸이 없으면(164i까지의 형식 포함) 하네스 무효 pc-stat-missing(판정하지 않는다).
-    → ({windows:[{n, n_missing, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}, 사유 목록)."""
+    → ({windows:[{n, n_missing, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}, 사유 목록).
+    n = 평균에 넣은 구간 수 · n_missing = 창과 겹치는 믿을 수 없는 구간 수(경계 예외 포함)."""
     lim = judge.get("pc_other_cpu_max", plan19.PC_OTHER_CPU_MAX)
     pmax = judge.get("pc_sample_max_gap_s", plan19.PC_SAMPLE_MAX_GAP_S) * 1000
     pts = []
@@ -400,12 +411,16 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
     if not pts:
         return {"windows": [], "other_cpu_mean": None, "limit": lim}, ["pc-stat-missing"]
     pts.sort(key=lambda p: p[0])
-    ivs = []   # (t0, t1, 길이(코어당 jiffies), 바쁨, k6, sse, 측정 밖) — 결측 구간은 측정 밖 None
+
+    def edge(life, t0, t1):   # 측정 프로세스가 이 구간 안에서 뜨거나 끝났을 수 있다(수명 경계가 구간 안 — 표본 시각 1초 해상도)
+        return life is not None and any(t0 <= e < t1 + 1000 for e in life)
+
+    ivs = []   # (t0, t1, 길이(코어당 jiffies), 바쁨, k6, sse, 측정 밖, 경계 예외 가능) — 믿을 수 없는 구간은 측정 밖 None
     for (t0, tot0, idle0, nc0, x0), (t1, tot, idle, ncpu, x) in zip(pts, pts[1:]):
         if t1 <= t0:
             continue
         if tot <= tot0 or ncpu != nc0:
-            ivs.append((t0, t1, 0, None, None, None, None))   # 시간 축을 못 세움 · CPU 수가 바뀜(재점검 PC 5) = 결측
+            ivs.append((t0, t1, 0, None, None, None, None, False))   # 시간 축을 못 세움 · CPU 수가 바뀜(재점검 PC 5) = 믿을 수 없음
             continue
         per = (tot - tot0) / ncpu   # 구간 동안 코어 하나의 jiffies
         busy = (1 - (idle - idle0) / (tot - tot0)) * ncpu
@@ -414,21 +429,27 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
         k6, sse = (None if kd is None else kd / per), (None if sd is None else sd / per)
         other = None if k6 is None or sse is None else busy - k6 - sse
         if other is not None and other < 0:
-            other = None   # 측정 밖 몫 음수 = 차분이 서로 어긋남(결측 — 평균을 끌어내리지 않는다)
-        ivs.append((t0, t1, per, busy, k6, sse, other))
+            # 작은 음수 = 같은 순간에 읽지 못한 카운터(/proc/stat · /proc/<pid>/stat을 차례로 읽는다 · 틱 반올림)의 어긋남 → 0 · 그보다 크면 차분이 서로 맞지 않는다(믿을 수 없음)
+            other = 0.0 if other >= -PC_NEG_TOL else None
+        # 경계 예외 가능 = 모르는 것이 측정 프로세스 누적 CPU뿐이고 모르는 프로세스마다 수명 경계가 이 구간 안(측정 밖 음수 · 시간 축 · ncpu 문제는 해당 없음)
+        ok_edge = (k6 is None or sse is None) and (k6 is not None or edge(k6win, t0, t1)) and (sse is not None or edge(sse_life, t0, t1))
+        ivs.append((t0, t1, per, busy, k6, sse, other, ok_edge))
     out, reasons = [], []
     for a, b in windows:
-        inside = [v for v in ivs if a <= v[0] and v[1] <= b]
-        xs = [v for v in inside if v[6] is not None]
-        g, cur = 0, a
-        for v in xs:   # ivs는 시각 순 · 서로 겹치지 않음
-            g, cur = max(g, v[0] - cur), v[1]
+        over = [v for v in ivs if v[0] < b and a < v[1]]   # 창과 겹치는 구간(시각 순 · 서로 겹치지 않음)
+        bad = [v for v in over if v[6] is None and not (v[7] and (v[0] < a or b < v[1]))]   # 경계 예외가 아닌 믿을 수 없는 구간
+        xs = [v for v in over if v[6] is not None and v[1] - v[0] <= pmax]
+        g, cur = max([v[1] - v[0] for v in over if v[1] - v[0] > pmax], default=0), a
+        for v in xs:
+            g, cur = max(g, max(v[0], a) - cur), min(v[1], b)
         g = max(g, b - cur)
-        tw = sum(v[2] for v in xs)
-        mean = lambda i: sum(v[i] * v[2] for v in xs) / tw if tw else None  # noqa: E731
-        w = {"n": len(xs), "n_missing": len(inside) - len(xs), "max_gap_ms": g, "other_cpu_mean": mean(6), "busy_mean": mean(3), "k6_mean": mean(4), "sse_mean": mean(5)}
+        wt = [(v, v[2] * (min(v[1], b) - max(v[0], a)) / (v[1] - v[0])) for v in xs]   # 창 안 비율만큼(구간 안 사용이 고르다는 가정)
+        tw = sum(f for _, f in wt)
+        mean = lambda i: sum(v[i] * f for v, f in wt) / tw if tw else None  # noqa: E731
+        w = {"n": len(xs), "n_missing": sum(1 for v in over if v[6] is None), "max_gap_ms": g, "other_cpu_mean": mean(6), "busy_mean": mean(3), "k6_mean": mean(4),
+             "sse_mean": mean(5)}
         out.append(w)
-        if not xs or g > pmax:
+        if bad or not xs or g > pmax:
             reasons.append("pc-sample-sparse")
         elif w["other_cpu_mean"] > lim:
             reasons.append("pc-busy")
