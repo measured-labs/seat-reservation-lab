@@ -385,10 +385,13 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
     · 창과 겹치는 구간 중 믿을 수 없는 구간이 하나라도 있으면 하네스 무효 pc-sample-sparse(결측 구간을 평균에서 빼고 통과시키면 그 안에 몰린 측정 밖 부하를 놓친다).
       예외 하나: 창 경계에 걸친 구간이 측정 프로세스 누적 CPU만 모르고 그 프로세스가 그 구간 안에서 뜨거나 끝났으면(수명 경계가 구간 안 — 실행기가 k6를 창 시작에 띄우고
       창 끝 뒤에 거둔다 · sse 쓰기 창은 k6 수명 그 자체라 꼬리 구간은 늘 뒤 값이 없다) 그 구간의 창 안 시간은 덮이지 않은 시간(아래 간격 규칙).
-    · 창 경계에 걸친 구간은 창 안 시간 비율만큼 평균에 넣는다(가정: 구간 안 사용이 고르다 — 표본 간격 ≤ PC_SAMPLE_MAX_GAP_S라 몰림의 폭이 그 안).
+    · 창 경계에 걸친 구간(재점검 PC 3 새 결함 2 — 보수 계산): 측정 밖 몫은 그 구간의 측정 밖 코어·초 전부가 창 안에 있었다고 보고 물리 상한(창 안 초 × ncpu)으로
+      자른다 — 창 안 몫 = min(구간 측정 밖 코어·초, 창 안 초 × ncpu) · 평균 분모 = 창 안 시간. 구간 안 어디에 몰렸는지 모르므로 의심되면 pc-busy(재측정) 쪽으로 틀린다
+      (구간 평균 × 창 안 비율 — 균등 가정 — 이면 창 안쪽에 몰린 부하를 과소 계산해 통과시킨다). 조용한 PC도 경계 구간 몫이 짧은 창 안 시간에 몰려 평균이 조금 오른다.
+      busy · k6 · sse 평균은 참고 값이라 창 안 시간 비율만큼(균등 가정) 그대로.
     · 덮지 못한 시간(창 머리 · 꼬리 · 덮은 구간 사이)의 최대 또는 창과 겹치는 한 구간의 길이 > PC_SAMPLE_MAX_GAP_S 또는 덮은 구간 0 = 하네스 무효 pc-sample-sparse
       (coverage와 같은 사유 — 한 구간이 길면 그 안 부하를 고르게 펴 버린다).
-    · 측정 밖 시간 가중 평균(측정 밖 코어 × 가중 합 ÷ 가중 합 — 가중 = 코어당 jiffies × 창 안 비율) > PC_OTHER_CPU_MAX = 환경 무효 pc-busy
+    · 측정 밖 시간 가중 평균(창 안 측정 밖 코어·초 합(경계 구간은 위 보수 계산) ÷ 창 안 시간 합 — 시간 = 코어당 jiffies × 창 안 비율) > PC_OTHER_CPU_MAX = 환경 무효 pc-busy
       (계단 통과 여부와 무관 — 과부하 허용 대상 아님)
     · 파일 전체에 읽히는 /proc/stat 칸이 없으면(164i까지의 형식 포함) 하네스 무효 pc-stat-missing(판정하지 않는다).
     → ({windows:[{n, n_missing, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}, 사유 목록).
@@ -415,12 +418,12 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
     def edge(life, t0, t1):   # 측정 프로세스가 이 구간 안에서 뜨거나 끝났을 수 있다(수명 경계가 구간 안 — 표본 시각 1초 해상도)
         return life is not None and any(t0 <= e < t1 + 1000 for e in life)
 
-    ivs = []   # (t0, t1, 길이(코어당 jiffies), 바쁨, k6, sse, 측정 밖, 경계 예외 가능) — 믿을 수 없는 구간은 측정 밖 None
+    ivs = []   # (t0, t1, 길이(코어당 jiffies), 바쁨, k6, sse, 측정 밖, 경계 예외 가능, ncpu) — 믿을 수 없는 구간은 측정 밖 None
     for (t0, tot0, idle0, nc0, x0), (t1, tot, idle, ncpu, x) in zip(pts, pts[1:]):
         if t1 <= t0:
             continue
         if tot <= tot0 or ncpu != nc0:
-            ivs.append((t0, t1, 0, None, None, None, None, False))   # 시간 축을 못 세움 · CPU 수가 바뀜(재점검 PC 5) = 믿을 수 없음
+            ivs.append((t0, t1, 0, None, None, None, None, False, ncpu))   # 시간 축을 못 세움 · CPU 수가 바뀜(재점검 PC 5) = 믿을 수 없음
             continue
         per = (tot - tot0) / ncpu   # 구간 동안 코어 하나의 jiffies
         busy = (1 - (idle - idle0) / (tot - tot0)) * ncpu
@@ -433,7 +436,7 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
             other = 0.0 if other >= -PC_NEG_TOL else None
         # 경계 예외 가능 = 모르는 것이 측정 프로세스 누적 CPU뿐이고 모르는 프로세스마다 수명 경계가 이 구간 안(측정 밖 음수 · 시간 축 · ncpu 문제는 해당 없음)
         ok_edge = (k6 is None or sse is None) and (k6 is not None or edge(k6win, t0, t1)) and (sse is not None or edge(sse_life, t0, t1))
-        ivs.append((t0, t1, per, busy, k6, sse, other, ok_edge))
+        ivs.append((t0, t1, per, busy, k6, sse, other, ok_edge, ncpu))
     out, reasons = [], []
     for a, b in windows:
         over = [v for v in ivs if v[0] < b and a < v[1]]   # 창과 겹치는 구간(시각 순 · 서로 겹치지 않음)
@@ -443,10 +446,13 @@ def pc_check(client, windows, k6win, judge, sse_life=None):
         for v in xs:
             g, cur = max(g, max(v[0], a) - cur), min(v[1], b)
         g = max(g, b - cur)
-        wt = [(v, v[2] * (min(v[1], b) - max(v[0], a)) / (v[1] - v[0])) for v in xs]   # 창 안 비율만큼(구간 안 사용이 고르다는 가정)
+        wt = [(v, v[2] * (min(v[1], b) - max(v[0], a)) / (v[1] - v[0])) for v in xs]   # 창 안 시간(코어당 jiffies) — busy · k6 · sse 평균은 이 비율만큼(균등 가정)
         tw = sum(f for _, f in wt)
         mean = lambda i: sum(v[i] * f for v, f in wt) / tw if tw else None  # noqa: E731
-        w = {"n": len(xs), "n_missing": sum(1 for v in over if v[6] is None), "max_gap_ms": g, "other_cpu_mean": mean(6), "busy_mean": mean(3), "k6_mean": mean(4),
+        # 측정 밖(판정 값)만 보수 계산: 창 안 몫 = min(구간 측정 밖 코어·초, 창 안 시간 × ncpu) — 경계 구간 안 몰림을 모르니 전부 창 안으로(의심 = pc-busy 쪽) ·
+        # 창 안에 다 든 구간은 f = 길이라 그대로
+        oc = sum(min(v[6] * v[2], f * v[8]) for v, f in wt) / tw if tw else None
+        w = {"n": len(xs), "n_missing": sum(1 for v in over if v[6] is None), "max_gap_ms": g, "other_cpu_mean": oc, "busy_mean": mean(3), "k6_mean": mean(4),
              "sse_mean": mean(5)}
         out.append(w)
         if bad or not xs or g > pmax:

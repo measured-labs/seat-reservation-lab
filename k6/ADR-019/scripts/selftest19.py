@@ -1878,20 +1878,25 @@ def qa44_pc_other_cpu_is_env_invalid():
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/a"))
         eq(status, "ok", out.get("reasons"))
         w = out["pc"]["windows"][0]
-        near(w["other_cpu_mean"], 0.5, tol=1e-6)
+        # 측정 밖은 경계 구간 보수 계산(재점검 PC 3) — 머리 구간(창 안 0.3초) · 꼬리 구간(창 안 4.7초)의 측정 밖 0.5 × 5 = 2.5코어·초씩을 창 안으로:
+        # (2.5 + 0.5 × 10 + 2.5) ÷ 15 = 0.667코어(고르게 0.5코어인 조용한 PC — 상한 2코어 아래)
+        near(w["other_cpu_mean"], 10 / 15, tol=1e-6)
         near(w["busy_mean"], 3.5, tol=1e-6)
         near(w["k6_mean"], 3.0, tol=1e-6)
-        eq((w["n"], w["n_missing"], w["max_gap_ms"], out["pc"]["limit"]), (4, 0, 0, 2.0))   # 창 [T0 + 4.7초, + 19.7초] — 창과 겹치는 구간 0 ~ 5 · 5 ~ 10 · 10 ~ 15 · 15 ~ 20초(경계 구간은 창 안 비율만큼 — 재점검 PC 2)
-        near(out["pc"]["other_cpu_mean"], 0.5, tol=1e-6)
+        eq((w["n"], w["n_missing"], w["max_gap_ms"], out["pc"]["limit"]), (4, 0, 0, 2.0))   # 창 [T0 + 4.7초, + 19.7초] — 창과 겹치는 구간 0 ~ 5 · 5 ~ 10 · 10 ~ 15 · 15 ~ 20초(경계 구간 — 재점검 PC 2 · 3)
+        near(out["pc"]["other_cpu_mean"], 10 / 15, tol=1e-6)
         # (b) 측정 밖 5코어 · 계단 어김(과부하) — 과부하 허용 대상이 아니다
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=lambda d: (_slow(d), pc(other=5.0)(d))))
         eq(status, "invalid:pc-busy", out.get("reasons"))
         eq(summarize19.kind_of(status), "env")
         assert "pc-busy" not in out.get("overload_tolerated", []), out.get("overload_tolerated")
-        near(out["pc"]["windows"][0]["other_cpu_mean"], 5.0, tol=1e-6)
+        near(out["pc"]["windows"][0]["other_cpu_mean"], (7.2 + 50 + 25) / 15, tol=1e-6)   # 머리 구간 25코어·초는 창 안 0.3초 × 24코어 = 7.2로 잘림(물리 상한)
         _, status = summarize19.rep_summary(make_rep(f"{tmp}/b2", tweak=pc(other=2.5)))
         eq(status, "invalid:pc-busy", "계단 통과 회차도")
+        # 고르게 1.9코어 = (7.2 + 19 + 9.5) ÷ 15 = 2.38 — 경계 구간 보수 계산(재점검 PC 3)이 상한 근처 회차를 재측정 쪽으로 돌린다
         _, status = summarize19.rep_summary(make_rep(f"{tmp}/b3", tweak=pc(other=1.9)))
+        eq(status, "invalid:pc-busy", "경계 보수 계산")
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b4", tweak=pc(other=1.4)))   # (7 + 14 + 7) ÷ 15 = 1.87
         eq(status, "ok", "상한 아래")
         # (c) /proc/stat 칸 없음(164i까지의 형식) = 하네스 무효
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=pc(stat=False)))
@@ -1916,8 +1921,10 @@ def qa44_pc_other_cpu_is_env_invalid():
         out, status = summarize19.rep_summary(make_sse(f"{tmp}/a", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=pcs(k6=200, sse=2.0, other=0.5)))
         eq(status, "ok", out.get("reasons"))
         eq(len(out["pc"]["windows"]), 2, "쓰기 창 + 열기 창")
-        for w in out["pc"]["windows"]:
-            near(w["other_cpu_mean"], 0.5, tol=1e-6)
+        # 측정 밖 0.5코어 고르게 — 경계 구간 보수 계산(재점검 PC 3): 쓰기 창 [T0 − 1초, + 10초]의 머리 구간(창 안 1초) 2.5코어·초를 창 안으로 = 7.5 ÷ 11 ·
+        # 열기 창 [T0 − 20초, + 3초]의 꼬리 구간(창 안 3초) = 12.5 ÷ 23
+        for w, want in zip(out["pc"]["windows"], (7.5 / 11, 12.5 / 23)):
+            near(w["other_cpu_mean"], want, tol=1e-6)
             near(w["sse_mean"], 2.0, tol=1e-6)
         _, status = summarize19.rep_summary(make_sse(f"{tmp}/b", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=pcs(k6=200, sse=0.0, other=2.5)))
         eq(status, "invalid:pc-busy")
@@ -2012,7 +2019,7 @@ def pc5_unreliable_deltas_are_missing():
 @test
 def pc6_missing_in_window_is_sparse():
     """재점검 PC 2(Q/A 44): ① 판정 창과 겹치는 믿을 수 없는 구간이 하나라도 있으면 pc-sample-sparse — 결측 구간 안에 몰린 측정 밖 부하를 놓치지 않는다
-    ② 창 경계에 걸친 구간은 창 안 시간 비율만큼 평균에 넣는다 ③ 시작 시각이 양쪽 다 없고 살아 있을 수 있으면 믿을 수 없음 ④ 측정 밖 몫 작은 음수(−0.25코어 이상)는 0 ·
+    ② 창 경계에 걸친 구간은 측정 밖 코어·초 전부를 창 안으로(물리 상한 창 안 초 × ncpu — 재점검 PC 3 · pc7) ③ 시작 시각이 양쪽 다 없고 살아 있을 수 있으면 믿을 수 없음 ④ 측정 밖 몫 작은 음수(−0.25코어 이상)는 0 ·
     그 아래는 믿을 수 없음 ⑤ 측정 프로세스가 창 경계에 걸친 구간 안에서 뜨거나 끝나 그 구간 차분만 모르면 그 구간의 창 안 시간은 덮이지 않은 시간(간격 규칙)."""
     J = {"pc_other_cpu_max": 2.0, "pc_sample_max_gap_s": 15}
     life = (-10 ** 9, 10 ** 9)
@@ -2023,20 +2030,20 @@ def pc6_missing_in_window_is_sparse():
     res, reasons = pcc(c, [(0, 20000)])
     eq(reasons, ["pc-sample-sparse"], res)
     eq(res["windows"][0]["n_missing"], 2, res)
-    # ② 창 [0, 10초] · 표본 −4 · 1 · 6 · 11초 — 꼬리 구간 6 ~ 11초(측정 밖 4.8코어)의 창 안 4초 = 4.8 × 4 ÷ (1 + 5 + 4) = 1.92코어(덮지 못한 시간 0)
-    c = _pc_seq([-4000, 1000, 6000, 11000], other=[0.0, 0.0, 4.8])
+    # ② 창 [0, 10초] · 표본 −4 · 1 · 6 · 11초 — 꼬리 구간 6 ~ 11초(측정 밖 3.2코어 × 5초 = 16코어·초)를 전부 창 안으로 = 16 ÷ 10 = 1.6코어(덮지 못한 시간 0)
+    c = _pc_seq([-4000, 1000, 6000, 11000], other=[0.0, 0.0, 3.2])
     res, reasons = pcc(c, [(0, 10000)])
     w = res["windows"][0]
     eq((reasons, w["n"], w["max_gap_ms"]), ([], 3, 0), w)
-    near(w["other_cpu_mean"], 1.92, tol=1e-3)
-    c = _pc_seq([-4000, 1000, 6000, 11000], other=[0.0, 0.0, 6.0])   # 6 × 4 ÷ 10 = 2.4 > 2
+    near(w["other_cpu_mean"], 1.6, tol=1e-3)
+    c = _pc_seq([-4000, 1000, 6000, 11000], other=[0.0, 0.0, 4.8])   # 4.8 × 5 ÷ 10 = 2.4 > 2(비례 계산이면 4.8 × 4 ÷ 10 = 1.92로 통과)
     res, reasons = pcc(c, [(0, 10000)])
     eq(reasons, ["pc-busy"], res)
     near(res["windows"][0]["other_cpu_mean"], 2.4, tol=1e-3)
-    c = _pc_seq([-4000, 1000, 6000, 11000], other=[4.8, 0.0, 0.0])   # 머리 구간 −4 ~ 1초의 창 안 1초 = 4.8 ÷ 10
+    c = _pc_seq([-4000, 1000, 6000, 11000], other=[3.0, 0.0, 0.0])   # 머리 구간 −4 ~ 1초 3 × 5 = 15코어·초 ≤ 창 안 1초 × 24 → 15 ÷ 10 = 1.5
     res, reasons = pcc(c, [(0, 10000)])
     eq(reasons, [], res)
-    near(res["windows"][0]["other_cpu_mean"], 0.48, tol=1e-3)
+    near(res["windows"][0]["other_cpu_mean"], 1.5, tol=1e-3)
     # ③ 시작 시각 칸이 양쪽 다 없음 · 살아 있을 수 있음 = 믿을 수 없음 · 수명 밖이면 차분
     c = _pc_seq([0, 5000, 10000], other=0.5, k6=2.0, k6_start=None)
     res, reasons = pcc(c, [(0, 10000)])
@@ -2061,7 +2068,7 @@ def pc6_missing_in_window_is_sparse():
     res, reasons = pcc(c, [(0, 10000)], k6w=(-10 ** 9, 9000))
     w = res["windows"][0]
     eq((reasons, w["n"], w["max_gap_ms"]), ([], 2, 2000), w)
-    near(w["other_cpu_mean"], 0.5, tol=1e-6)
+    near(w["other_cpu_mean"], 5 / 8, tol=1e-6)   # 머리 구간(−2 ~ 3초) 0.5 × 5 = 2.5코어·초를 창 안 3초로(재점검 PC 3) + 3 ~ 8초 2.5 → 5 ÷ 8
     res, reasons = pcc(c, [(0, 10000)])   # 같은 결손인데 k6가 계속 살아 있어야 함 = 믿을 수 없음
     eq(reasons, ["pc-sample-sparse"], res)
     c = _pc_seq([-2000, 3000, 8000, 13000], other=0.5, k6=1.0)
@@ -2072,6 +2079,31 @@ def pc6_missing_in_window_is_sparse():
     c = _pc_seq([0, 20000], other=0.5)
     res, reasons = pcc(c, [(2000, 18000)])
     eq((reasons, res["windows"][0]["max_gap_ms"]), (["pc-sample-sparse"], 20000), res)
+
+
+@test
+def pc7_edge_interval_is_conservative():
+    """재점검 PC 3 새 결함 2(Q/A 44): 창 경계에 걸친 구간은 그 구간의 측정 밖 코어·초 전부가 창 안에 있었다고 본다 — 창 안 몫 = min(구간 측정 밖 코어·초,
+    창 안 초 × ncpu) · 평균 분모 = 창 안 시간. 구간 안 부하가 창 안쪽에 몰려도 놓치지 않는다(의심되면 pc-busy — 재측정 쪽)."""
+    J = {"pc_other_cpu_max": 2.0, "pc_sample_max_gap_s": 15}
+    life = (-10 ** 9, 10 ** 9)
+    ts = [-3000, 2000, 7000, 12000, 17000, 22000]
+    # 20초 창 · k6 1코어 · 측정 밖이 창 첫 2초만 23코어(머리 구간 −3 ~ 2초 평균 23 × 2 ÷ 5 = 9.2코어) — 실제 창 평균 23 × 2 ÷ 20 = 2.3코어
+    # (비례 계산이면 9.2 × 2 ÷ 20 = 0.92코어로 통과했다)
+    c = _pc_seq(ts, other=[9.2, 0.0, 0.0, 0.0, 0.0], k6=1.0)
+    res, reasons = summarize19.pc_check(c, [(0, 20000)], life, J, None)
+    w = res["windows"][0]
+    eq((reasons, w["n"], w["max_gap_ms"]), (["pc-busy"], 5, 0), w)
+    near(w["other_cpu_mean"], 2.3, tol=1e-3)   # min(9.2 × 5, 2 × 24) = 46코어·초 ÷ 20초
+    # 물리 상한: 머리 구간 창 안 0.5초 · 측정 밖 23코어 × 5초 → 창 안 몫은 0.5 × 24 = 12코어·초까지만
+    c = _pc_seq([-4500, 500, 5500, 10500, 15500, 20500], other=[23.0, 0.0, 0.0, 0.0, 0.0], k6=1.0)
+    res, _ = summarize19.pc_check(c, [(0, 20000)], life, J, None)
+    near(res["windows"][0]["other_cpu_mean"], 12 / 20, tol=1e-3)
+    # 조용한 회차(측정 밖 0.5코어 고르게) — 경계 구간 두 개의 몫(각 0.5 × 5 = 2.5코어·초)이 창 안 2초 · 3초에 몰린다: (2.5 + 7.5 + 2.5) ÷ 20 = 0.625코어 = 통과
+    c = _pc_seq(ts, other=0.5, k6=1.0)
+    res, reasons = summarize19.pc_check(c, [(0, 20000)], life, J, None)
+    eq(reasons, [], res)
+    near(res["windows"][0]["other_cpu_mean"], 0.625, tol=1e-3)
 
 
 @test
