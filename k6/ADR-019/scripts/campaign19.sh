@@ -157,7 +157,7 @@ RUN_MODE=(); (( SIMU )) && RUN_MODE=(--simulate) && (( C19_WT )) && RUN_MODE+=(-
 kind_of() {
   case "$1" in "") echo harness; return ;; defect:*) echo defect; return ;; invalid:*) ;; *) echo valid; return ;; esac
   local r rs; IFS=, read -ra rs <<< "${1#invalid:}"
-  for r in "${rs[@]}"; do case "$r" in pc-link-down|pc-mem-low|k6-conn-error|k6-send-lag|k6-cpu-saturated|sse-conn-error|host-busy|host-unreadable) echo env; return ;; esac; done
+  for r in "${rs[@]}"; do case "$r" in pc-link-down|pc-mem-low|k6-conn-error|k6-send-lag|k6-cpu-saturated|sse-conn-error|host-busy|host-unreadable|pc-busy) echo env; return ;; esac; done
   echo harness
 }
 attempts_of() { local d="$ROOT/$2/rep$1" n; for n in $(ls -d "$d".attempt* 2>/dev/null | sed 's/.*\.attempt//' | sort -n); do cat "$d.attempt$n/status" 2>/dev/null || echo; done; [[ -d "$d" ]] && { cat "$d/status" 2>/dev/null || echo; }; }

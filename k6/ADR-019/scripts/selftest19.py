@@ -424,7 +424,8 @@ CASES = [("ok", "valid"), ("", "harness"), ("invalid:artifact-corrupt:rows19.log
          ("invalid:summarize-failed", "harness"), ("invalid:k6-send-lag", "env"), ("invalid:k6-cpu-saturated,stats-sparse", "env"),
          ("invalid:sse-conn-error", "env"), ("invalid:sse-client-error", "harness"), ("invalid:stats-sparse,pc-sample-sparse", "harness"),
          ("invalid:host-busy,host-sample-sparse", "env"), ("invalid:host-unreadable", "env"), ("invalid:warmup-short", "harness"),
-         ("invalid:sse-window-missing", "harness"), ("invalid:plan-mismatch", "harness"), ("invalid:consistency-unreadable", "harness")]
+         ("invalid:sse-window-missing", "harness"), ("invalid:plan-mismatch", "harness"), ("invalid:consistency-unreadable", "harness"),
+         ("invalid:pc-busy", "env"), ("invalid:pc-stat-missing", "harness"), ("invalid:pc-stat-missing,pc-busy", "env")]
 
 
 @test
@@ -514,8 +515,7 @@ def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None, cpus=None)
     (d / "k6-window.json").write_text(json.dumps({"t0_ms": t0 - 300, "t1_ms": t0 + load_ms + 500, "exit": 0, "clock_offset_ms_given": 0, "pc_cpus": 24}))
     (d / "timeline-stats.jsonl").write_text("\n".join(json.dumps({"t_ms": t, "Name": f"seatlab-{n}-1", "CPUPerc": f"{c}%", "MemUsage": "100MiB / 2GiB"})
                                                      for t in range(t0 - 100_000, t0 + 100_000, 1000) for n, c in (("app", 200), ("db", 50), ("redis", 1))) + "\n")
-    (d / "timeline-client.jsonl").write_text("\n".join(json.dumps({"t": _iso(t), "k6_pcpu": 300, "k6_rss_kb": 1, "load": "1 1 1", "mem_avail_kb": 20_000_000})
-                                                      for t in range(t0 - 100_000, t0 + 100_000, 5000)) + "\n")
+    (d / "timeline-client.jsonl").write_text(_pc_lines(t0 - 100_000, t0 + 100_000))   # PC 표본 5초(k6 3코어 · 측정 밖 0.5코어 — Q/A 44)
     (d / "timeline-host.jsonl").write_text(_host_lines(t0 - 100_000, t0 + 100_000))   # 호스트 감시 2초(측정 밖 컨테이너 0.2코어 — Q/A 37)
     (d / "snap-before.json").write_text(json.dumps({"seat.seatmap.redis.failures": {"COUNT": 2.0}}))
     (d / "snap-after.json").write_text(json.dumps({"seat.seatmap.redis.failures": {"COUNT": 7.0}, "seat.seatmap.redis.failures{op:get}": {"COUNT": 5.0}}))
@@ -1000,7 +1000,8 @@ def k4_sample_coverage():
                                if not ("-app-" in x and T0 + 6000 <= json.loads(x)["t_ms"] <= T0 + 16000)) + "\n")
 
     def few_pc(d):
-        (d / "timeline-client.jsonl").write_text(json.dumps({"t": _iso(T0), "k6_pcpu": 1, "mem_avail_kb": 20_000_000}) + "\n")
+        (d / "timeline-client.jsonl").write_text(json.dumps({"t": _iso(T0), "k6_pcpu": 1, "mem_avail_kb": 20_000_000, "stat": "cpu  1 0 0 1 0 0 0 0 0 0",
+                                                             "ncpu": 24}) + "\n")
 
     with tempfile.TemporaryDirectory() as tmp:
         for i, (tw, want) in enumerate(((drop_db, "invalid:stats-sparse"), (gap_app, "invalid:stats-sparse"), (few_pc, "invalid:pc-sample-sparse"))):
@@ -1844,6 +1845,93 @@ def qa36_partial_top_fail_is_flagged_not_dropped():
         eq(summarize19.decide_resource(tt)["rejected"]["ttl1-bytes-gzip"], "max-step-fail(최대 계단 실패 — D 추정 불가)")
         d = summarize19.decide_resource(table_of(none_gzip=(8, 0.30), ttl1_bytes_gzip=(1, 0.30), ttl5_bytes_gzip=(2, 0.30)))
         eq((d["rule"], d["best"]), ("least-d-cores", "ttl1-bytes-gzip"), "표지 없는 방식은 그대로")
+
+
+def _pc_lines(t_from, t_to, other=0.5, k6=300, step=5000, ncpu=24, stat=True, sse=None, ticks=False):
+    """timeline-client.jsonl 줄(PC 표본 — Q/A 44): /proc/stat 첫 cpu 줄(ncpu 코어 · 100 jiffies/s) · ncpu · k6_pcpu(%) — 표본 사이 PC 바쁨 = k6/100 + sse + other 코어.
+    ticks = True면 k6 · sse19 누적 CPU(utime + stime jiffies — k6_ticks · sse_ticks)도 적는다. stat = False면 /proc/stat 칸 없음(164i까지의 형식)."""
+    out, busy, idle, kt, st = [], 0, 0, 0, 0
+    per = step // 10   # 표본 간격 동안 코어 하나의 jiffies
+    for t in range(t_from, t_to, step):
+        on = k6 / 100 + (sse or 0) + other
+        busy += round(on * per)
+        idle += round((ncpu - on) * per)
+        kt += round(k6 / 100 * per)
+        st += round((sse or 0) * per)
+        o = {"t": _iso(t), "k6_pcpu": k6, "k6_rss_kb": 1, "load": "1 1 1", "mem_avail_kb": 20_000_000}
+        if stat:
+            o.update(stat=f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0", ncpu=ncpu)
+        if ticks:
+            o.update(k6_ticks=kt, sse_ticks=st if sse is not None else None)
+        out.append(json.dumps(o))
+    return "\n".join(out) + "\n"
+
+
+@test
+def qa44_pc_other_cpu_is_env_invalid():
+    """Q/A 44: PC 표본(5초)이 /proc/stat 첫 cpu 줄 · 코어 수를 함께 기록 · 판정 구간(host_check와 같은 창) 표본 사이 PC 바쁨 코어 − 측정 프로세스(k6 · sse19) 코어의
+    평균 > PC_OTHER_CPU_MAX(2코어) = 환경 무효 pc-busy(계단 어김과 무관 — 과부하 허용 대상 아님) · 표본 성김 = pc-sample-sparse · /proc/stat 칸 없음 = pc-stat-missing(하네스)."""
+    eq(plan19.PC_OTHER_CPU_MAX, 2.0)
+    pc = lambda **kw: lambda d: (d / "timeline-client.jsonl").write_text(_pc_lines(T0 - 100_000, T0 + 100_000, **kw))  # noqa: E731
+    with tempfile.TemporaryDirectory() as tmp:
+        # (a) 조용한 PC — 측정 밖 0.5코어
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a"))
+        eq(status, "ok", out.get("reasons"))
+        w = out["pc"]["windows"][0]
+        near(w["other_cpu_mean"], 0.5, tol=1e-6)
+        near(w["busy_mean"], 3.5, tol=1e-6)
+        near(w["k6_mean"], 3.0, tol=1e-6)
+        eq((w["n"], out["pc"]["limit"]), (3, 2.0))
+        near(out["pc"]["other_cpu_mean"], 0.5, tol=1e-6)
+        # (b) 측정 밖 5코어 · 계단 어김(과부하) — 과부하 허용 대상이 아니다
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=lambda d: (_slow(d), pc(other=5.0)(d))))
+        eq(status, "invalid:pc-busy", out.get("reasons"))
+        eq(summarize19.kind_of(status), "env")
+        assert "pc-busy" not in out.get("overload_tolerated", []), out.get("overload_tolerated")
+        near(out["pc"]["windows"][0]["other_cpu_mean"], 5.0, tol=1e-6)
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b2", tweak=pc(other=2.5)))
+        eq(status, "invalid:pc-busy", "계단 통과 회차도")
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b3", tweak=pc(other=1.9)))
+        eq(status, "ok", "상한 아래")
+        # (c) /proc/stat 칸 없음(164i까지의 형식) = 하네스 무효
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=pc(stat=False)))
+        eq(status, "invalid:pc-stat-missing", out.get("reasons"))
+        eq(summarize19.kind_of(status), "harness")
+
+        # (d) 성김 — 판정 구간 안 표본(T0 + 5 · 10 · 15초)의 /proc/stat 칸이 빠짐
+        def sparse(d):
+            p = d / "timeline-client.jsonl"
+            p.write_text("\n".join(json.dumps({k: v for k, v in o.items() if not (T0 + 4000 <= summarize19._pc_ms(o["t"]) <= T0 + 16000 and k == "stat")})
+                                   for o in map(json.loads, p.read_text().splitlines())) + "\n")
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/d", tweak=sparse))
+        eq(status, "invalid:pc-sample-sparse", out.get("reasons"))
+        eq(out["pc"]["windows"][0]["n"], 0)
+        # k6가 돌아야 하는 창 안에서 k6 CPU를 못 읽은 표본은 측정 밖 몫을 모른다(0으로 빼지 않는다) → 성김
+        out, _ = summarize19.rep_summary(make_rep(f"{tmp}/e", tweak=lambda d: (pc()(d), _null_k6(d))))
+        eq((out["pc"]["windows"][0]["n"], out["pc"]["windows"][0]["other_cpu_mean"]), (0, None))
+        assert "pc-sample-sparse" in out["reasons"] and "pc-busy" not in out["reasons"], out["reasons"]
+    # sse: 누적 CPU(k6_ticks · sse_ticks)로 쓰기 창 · 열기 창 모두 판정 — sse19 연결 프로세스 몫도 측정이다
+    pcs = lambda **kw: lambda d: (d / "timeline-client.jsonl").write_text(_pc_lines(T0 - 100_000, T0 + 100_000, ticks=True, **kw))  # noqa: E731
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_sse(f"{tmp}/a", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=pcs(k6=200, sse=2.0, other=0.5)))
+        eq(status, "ok", out.get("reasons"))
+        eq(len(out["pc"]["windows"]), 2, "쓰기 창 + 열기 창")
+        for w in out["pc"]["windows"]:
+            near(w["other_cpu_mean"], 0.5, tol=1e-6)
+            near(w["sse_mean"], 2.0, tol=1e-6)
+        _, status = summarize19.rep_summary(make_sse(f"{tmp}/b", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=pcs(k6=200, sse=0.0, other=2.5)))
+        eq(status, "invalid:pc-busy")
+    src = (HERE / "run19.sh").read_text()
+    fn = src[src.index("k6pid_line19() {"):]
+    fn = fn[:fn.index("\n}\n")]
+    assert "/proc/stat" in fn and "sse_ticks" in fn and "k6_ticks" in fn, fn
+    for bad in ("kill -", "pkill", "renice", "docker"):
+        assert bad not in fn.replace("kill -0", ""), bad
+
+
+def _null_k6(d):
+    p = d / "timeline-client.jsonl"
+    p.write_text("\n".join(json.dumps(dict(o, k6_pcpu=None)) for o in map(json.loads, p.read_text().splitlines())) + "\n")
 
 
 def _host_lines(t_from, t_to, other=0.2, step=2000):

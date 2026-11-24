@@ -268,10 +268,22 @@ abort19() {
   down19 >> "$DIR/compose.log" 2>&1 < /dev/null || hreason compose-down-failed
   finish19 "invalid:$1"; exit 0
 }
+proc_ticks19() {   # 인자: PID 파일 → 그 프로세스의 누적 CPU(utime + stime jiffies — /proc/<pid>/stat 14 · 15번째 칸 · 이름(괄호) 뒤에서 센다) · 없거나 못 읽으면 null
+  local p f; p=$(cat "$1" 2>/dev/null)
+  [[ "$p" =~ ^[0-9]+$ ]] || { echo null; return; }
+  f=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null)
+  awk '{ if (NF >= 13 && $12 ~ /^[0-9]+$/ && $13 ~ /^[0-9]+$/) print $12 + $13; else print "null" }' <<< "$f"
+}
 k6pid_line19() {   # 인자: k6 PID 파일 — 실행기가 띄운 k6의 PID로 PC 표본 한 줄(lib14 client_line14 · 하네스 리뷰 루프 2 L5: 이름으로 고르지 않는다). 없거나 끝났으면 k6 값 null
-  local p; p=$(cat "$1" 2>/dev/null)
-  if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then client_line14 "$p"
-  else echo "{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}"; fi
+  # PC 감시(Q/A 44 — 읽기만): 같은 줄에 PC 전체 CPU 누적(/proc/stat 첫 cpu 줄) · 코어 수 · 측정 프로세스 누적 CPU(k6_ticks · sse_ticks — 실행기가 띄운 k6 · sse19의
+  # PID 파일 — 이 PC의 다른 프로세스에는 아무 명령도 보내지 않는다 · kill -0은 실행기가 띄운 k6가 살아 있는지 확인만) → summarize19 pc_check
+  local p line st nc kt stt; p=$(cat "$1" 2>/dev/null)
+  if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then line=$(client_line14 "$p")
+  else line="{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}"; fi
+  st=$(head -1 /proc/stat 2>/dev/null); kt=$(proc_ticks19 "$1"); stt=$(proc_ticks19 "${SSE_PIDF:-}"); nc=$(grep -c '^cpu[0-9]' /proc/stat 2>/dev/null)
+  jq -c --arg st "$st" --arg nc "$nc" --argjson kt "${kt:-null}" --argjson stt "${stt:-null}" \
+    '. + {stat: (if ($st | startswith("cpu ")) then $st else null end), ncpu: ($nc | tonumber? // null), k6_ticks: $kt, sse_ticks: $stt}' <<< "$line" 2>/dev/null \
+    || echo "$line"   # jq 실패 = /proc/stat 칸 없는 줄(표본은 남기고 pc_check가 성김 · pc-stat-missing으로 드러낸다)
 }
 host_line19() {   # .164 호스트 감시 한 줄(Q/A 37 · 하네스 리뷰 루프 3 — 읽기만): /proc/stat cpu 줄 · CPU 수 · docker stats 전체(이름 · CPU) → timeline-host.jsonl
   # 상주 컨테이너에는 아무 명령도 보내지 않는다 — 커널 카운터 읽기와 도커 데몬의 통계 조회뿐(판정 = summarize19 host_check)
@@ -410,6 +422,7 @@ python3 -I "$S19/plan19.py" --config-check "$CELL" "$DIR/app-config.json" --cpus
 
 # ---- 부하 -------------------------------------------------------------------------------------------------------------------------
 K6_PIDF="$DIR/.k6.pid"; rm -f "$K6_PIDF"
+SSE_PIDF="$DIR/.sse.pid"; rm -f "$SSE_PIDF"   # sse19 PID(PC 감시 Q/A 44 — 측정 프로세스 누적 CPU) · 표본기가 띄워지기 전에 정한다(하위 셸이 경로를 물려받는다)
 POLL_PIDS="$(start_stats19 | xargs)"; T_POLL0=$(nowms)
 sleep 3
 snap19 before
@@ -423,7 +436,7 @@ if [[ "$STAGE" == sse ]]; then
   MAXS=$(awk -v n="$SSE_N" -v r="$SSE_R" -v t="$SSE_TO" -v w="$SSE_W" -v s="$SSE_SETTLE" 'BEGIN { printf "%d", n / r + t + w + s + 120 }')
   python3 -I "$S19/sse19.py" run --url "$BASE_URL" --schedule 1 --conns "$SSE_N" --rate "$SSE_R" --open-timeout "$SSE_TO" --out "$DIR" \
     --offset-ms "$OFF_MS" --stop-file "$STOPF" --max-s "$MAXS" > "$DIR/sse19.log" 2>&1 < /dev/null &
-  SSE_PID=$!
+  SSE_PID=$!; echo "$SSE_PID" > "$SSE_PIDF"
   deadline=$(( $(date +%s) + MAXS ))
   while [[ ! -s "$DIR/sse-opened.json" ]] && kill -0 "$SSE_PID" 2>/dev/null && (( $(date +%s) < deadline )); do sleep 1; done
   [[ -s "$DIR/sse-opened.json" ]] || hreason sse-open-missing
@@ -434,7 +447,7 @@ if [[ "$STAGE" == sse ]]; then
   k6run19
   T_W1=$(nowms); K6_T1=$T_W1
   sleep "$SSE_SETTLE"
-  touch "$STOPF"; wait "$SSE_PID"; SSE_RC=$?; SSE_PID=""
+  touch "$STOPF"; wait "$SSE_PID"; SSE_RC=$?; SSE_PID=""; rm -f "$SSE_PIDF"
   (( SSE_RC == 0 )) || hreason "sse19-exit-$SSE_RC"
   jq -n --argjson a "$T_SSE0" --argjson b "$T_OPENED" --argjson c "$T_W0" --argjson d "$T_W1" --argjson e "$(nowms)" \
     '{t_start_ms: $a, t_opened_ms: $b, t_write0_ms: $c, t_write1_ms: $d, t_stop_ms: $e}' > "$DIR/sse-window.json"

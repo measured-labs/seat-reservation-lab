@@ -27,7 +27,7 @@ sys.path.insert(0, str(HERE))
 import plan19  # noqa: E402
 from stale19 import READ_ERRORS, ArtifactCorrupt, false_hold, last_writes, load_rows, pct, stale, write_events  # noqa: E402
 
-ENV_REASONS = {"k6-conn-error", "pc-mem-low", "pc-link-down", "k6-send-lag", "k6-cpu-saturated", "sse-conn-error", "host-busy", "host-unreadable"}
+ENV_REASONS = {"k6-conn-error", "pc-mem-low", "pc-link-down", "k6-send-lag", "k6-cpu-saturated", "sse-conn-error", "host-busy", "host-unreadable", "pc-busy"}
 RETRY_PER_KIND = 2   # 자리마다 환경 2번 · 하네스 2번(따로) 재측정 — campaign19.sh와 같은 규칙
 
 
@@ -343,6 +343,75 @@ def host_check(lines, windows, project, judge):
     return {"windows": out, "limit": lim, "project": project}, sorted(set(reasons))
 
 
+def _ticks_delta(prev, cur, key):
+    """측정 프로세스 누적 CPU(utime + stime jiffies — run19 k6pid_line19의 k6_ticks · sse_ticks) 두 표본 사이 차분. 현재 표본에 값이 없으면 None.
+    앞 표본에 값이 없거나 줄었으면(그 사이에 시작 · 다른 PID) 현재 값 전체(그 프로세스가 앞 표본 뒤에 시작)."""
+    c, p = cur.get(key), prev.get(key)
+    if not isinstance(c, int):
+        return None
+    return c - p if isinstance(p, int) and c >= p else c
+
+
+def pc_check(client, windows, k6win, judge):
+    """PC 감시(Q/A 44 — Q/A 37의 PC 쪽 짝 · 읽기만): timeline-client.jsonl 표본(5초)의 stat('/proc/stat' 첫 cpu 줄) · ncpu · k6_ticks · sse_ticks · k6_pcpu.
+    표본 사이 PC 전체 바쁨 코어 = (1 − Δidle ÷ Δtotal) × ncpu · 측정 프로세스 코어 = Δ누적 CPU ÷ (Δtotal ÷ ncpu)(k6 · sse19 — 시계 대신 같은 /proc/stat의
+    코어당 jiffies를 시간 축으로 쓴다 · date -Is는 1초 해상도). k6_ticks가 없는 표본은 k6 ps pcpu ÷ 100(수명 평균 — 164i까지의 칸)으로 대신 ·
+    k6 값이 하나도 없으면 k6 창 밖은 0 · k6 창 안이면 그 표본의 측정 밖 몫은 모른다(None — 0으로 빼지 않는다). sse_ticks가 없으면 0(sse19가 없거나 못 읽음 —
+    못 읽음이면 측정 밖이 커지는 쪽 = 재측정 쪽으로 틀린다). 측정 밖 = 바쁨 − k6 − sse19(표본기 · ssh · OS 포함).
+    판정 구간 = host_check와 같은 창(resource · tfind 계단마다 · sse 쓰기 창 + 열기 창) · 표본 = 그 창 안 시각(t)의 측정 밖 몫을 계산한 표본(앞 표본은 창 밖이어도 된다).
+    · 표본 결손(창 안 0 또는 최대 간격(앞뒤 끝 포함) > PC_SAMPLE_MAX_GAP_S) = 하네스 무효 pc-sample-sparse(coverage와 같은 사유)
+    · 측정 밖 평균 > PC_OTHER_CPU_MAX = 환경 무효 pc-busy(계단 통과 여부와 무관 — 과부하 허용 대상 아님)
+    · 파일 전체에 읽히는 /proc/stat 칸이 없으면(164i까지의 형식 포함) 하네스 무효 pc-stat-missing(판정하지 않는다).
+    → ({windows:[{n, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}, 사유 목록)."""
+    lim = judge.get("pc_other_cpu_max", plan19.PC_OTHER_CPU_MAX)
+    pmax = judge.get("pc_sample_max_gap_s", plan19.PC_SAMPLE_MAX_GAP_S) * 1000
+    pts = []
+    for x in client:
+        st = str(x.get("stat") or "").split()
+        t = _pc_ms(x.get("t"))
+        if t is None or len(st) < 5 or st[0] != "cpu":
+            continue
+        try:
+            jif = [int(v) for v in st[1:]]
+            ncpu = int(str(x.get("ncpu")).strip())
+        except ValueError:
+            continue
+        if ncpu > 0:
+            pts.append((t, sum(jif[:8]), jif[3] + (jif[4] if len(jif) > 4 else 0), ncpu, x))   # idle + iowait(host_check와 같은 식)
+    if not pts:
+        return {"windows": [], "other_cpu_mean": None, "limit": lim}, ["pc-stat-missing"]
+    pts.sort(key=lambda p: p[0])
+    samples = []
+    for (_, tot0, idle0, _, x0), (t, tot, idle, ncpu, x) in zip(pts, pts[1:]):
+        if tot <= tot0:
+            continue
+        per = (tot - tot0) / ncpu   # 표본 사이 코어 하나의 jiffies
+        busy = (1 - (idle - idle0) / (tot - tot0)) * ncpu
+        kd = _ticks_delta(x0, x, "k6_ticks")
+        if kd is not None:
+            k6 = kd / per
+        elif isinstance(x.get("k6_pcpu"), (int, float)):
+            k6 = x["k6_pcpu"] / 100   # k6가 살아 있음(k6pid_line19는 살아 있을 때만 채운다) — 누적 CPU가 없으면 ps 수명 평균으로 대신
+        else:
+            k6 = None if k6win[0] <= t <= k6win[1] else 0.0   # k6 창 안인데 k6 값이 없음 = 모른다(0으로 빼지 않는다) · 창 밖 = k6 없음
+        sd = _ticks_delta(x0, x, "sse_ticks")
+        sse = sd / per if sd is not None else 0.0
+        samples.append((t, busy, k6, sse, None if k6 is None else busy - k6 - sse))
+    out, reasons = [], []
+    for a, b in windows:
+        xs = [s for s in samples if a <= s[0] <= b and s[4] is not None]
+        n, g = _gap([s[0] for s in xs], a, b)
+        mean = lambda i: statistics.fmean(s[i] for s in xs) if xs else None  # noqa: E731
+        w = {"n": n, "max_gap_ms": g, "other_cpu_mean": mean(4), "busy_mean": mean(1), "k6_mean": mean(2), "sse_mean": mean(3)}
+        out.append(w)
+        if not n or g > pmax:
+            reasons.append("pc-sample-sparse")
+        elif w["other_cpu_mean"] > lim:
+            reasons.append("pc-busy")
+    om = [w["other_cpu_mean"] for w in out if w["other_cpu_mean"] is not None]
+    return {"windows": out, "other_cpu_mean": max(om) if om else None, "limit": lim}, sorted(set(reasons))
+
+
 def send_check(stage, rows, steps, plan, judge, client, k6win, pc_cpus, pick_drop):
     """PC 쪽 송신 지연의 자체 증거(하네스 리뷰 K12 — 서버 지연과의 상관만으로 PC 원인이라 하지 않는다):
       · 송신 지연 = 실제 송신(t0) − 예정 송신(ss + it × 1000 ÷ 도착률) — 조회 표본 v(그 계단 도착률) · 고르는 사용자 맵 m(W). 보내지 못한 반복이 있는
@@ -549,6 +618,8 @@ def rep_summary(d):
             proj = (_read(d / "meta.json") or {}).get("project") or ("seatlab19local" if plan.get("local") else "seatlab")
             out["host"], host_r = host_check(hl, cwin, proj, judge)
             reasons += host_r
+        out["pc"], pc_r = pc_check(client, cwin, (win["t0_ms"], win["t1_ms"]), judge)   # PC 감시(Q/A 44) — resource · tfind · sse 모두
+        reasons += pc_r
         out["send"], send_r = send_check(stage, rows, out["steps"], plan, judge, client, (win["t0_ms"], win["t1_ms"]), win.get("pc_cpus"), pick_drop)
         reasons += send_r
     else:

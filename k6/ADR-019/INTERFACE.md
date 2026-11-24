@@ -9,7 +9,7 @@
 > - 수치(앱 CPU 계단 · 목표 부하 T · W · 상한 · 비율 · 표본률 · 판정 값 · 시간)의 출처는 `scripts/plan19.py` 한 곳이다. **측정 전 고정(`FIXED = True` · 2026-11-24 · M1)** —
 >   하네스 리뷰 루프 1이 더한 값(`IDENTITY_MEASURE_RATE` · `STATS_MAX_GAP_S` · `PC_SAMPLE_MAX_GAP_S` · `SERVER_SAT_FRAC` · `SEND_LAG_P99_MAX_MS` · `K6_CPU_SAT_FRAC` · `K6_REQ_TIMEOUT_S` · `TIMEOUT_EVIDENCE_FRAC`)은 '고정(2026-11-24 · 하네스 리뷰 루프 1)'이고,
 >   같은 리뷰로 `STALE_AHEAD_TOL_MS`(§5 — K9) · `SSE_MISS_MAX`(§7 — K15)는 없앴다. 하네스 리뷰 루프 2가 더한 값(`QUIET_MAX_S` · `COLLECT_S` · `SSE_MEM_WIN_S` · `DECODE_GAP_S` · `LINK_MB_S` —
->   `QUIET_MAX_S` · `DECODE_GAP_S`는 run19.sh에 있던 값(180초 · 2초)을 그대로 옮김)은 '고정(2026-11-24 · 하네스 리뷰 루프 2)'이다(기존 고정 값은 바꾸지 않았다 — `IDENTITY_MEASURE_RATE` 150 그대로). 하네스 리뷰 루프 3이 더한 값(`HOST_OTHER_CPU_MAX` · `WRITE_AMBIGUOUS_MAX` · `CONSISTENCY_KEYS` · `SEAT_MAP_FIELDS`)은 '고정(2026-11-24 · 하네스 리뷰 루프 3)'이고 `DECIDE_FALSE_HOLD_PP`는 +2 → +4%p(Q/A 38)다. `FIXED = False`이면 run19.sh는 `--smoke` · `--dry-run` · `--simulate`만, campaign19.sh는 `--dry-run` · `--simulate`만 받는다. T 찾기(`tfind`)는 값을 정하는 도구라 언제나 `--smoke`로만 돈다.
+>   `QUIET_MAX_S` · `DECODE_GAP_S`는 run19.sh에 있던 값(180초 · 2초)을 그대로 옮김)은 '고정(2026-11-24 · 하네스 리뷰 루프 2)'이다(기존 고정 값은 바꾸지 않았다 — `IDENTITY_MEASURE_RATE` 150 그대로). 하네스 리뷰 루프 3이 더한 값(`HOST_OTHER_CPU_MAX` · `WRITE_AMBIGUOUS_MAX` · `CONSISTENCY_KEYS` · `SEAT_MAP_FIELDS`)은 '고정(2026-11-24 · 하네스 리뷰 루프 3)'이고 `DECIDE_FALSE_HOLD_PP`는 +2 → +4%p(Q/A 38)다. `PC_OTHER_CPU_MAX`(2코어 — PC 감시)는 '고정(2026-11-24 · Q/A 44)'이다(기본값 — 조용한 PC 기준선을 재고 고정 커밋에서 확정). `FIXED = False`이면 run19.sh는 `--smoke` · `--dry-run` · `--simulate`만, campaign19.sh는 `--dry-run` · `--simulate`만 받는다. T 찾기(`tfind`)는 값을 정하는 도구라 언제나 `--smoke`로만 돈다.
 > - 재사용(고치지 않는다 — source · import): ADR-009 `scripts/lib.sh`(원격 실행 · 배포 · 시계 차 · health · reset · consistency · actuator) · ADR-014 `scripts/lib14.sh`
 >   (이미지 ID · reset 재시도 · PC 표본 줄 · 표본기 멈춤) · `pclink14.sh` · `pccheck14.sh` · `scenarios/lib14.js`(결정적 난수) · compose `ADR-009/compose.yml` +
 >   `compose.tmpfs.yml` + `ADR-014/compose.expiry.yml`(이미지 고정 · nofile). ADR-018에서는 방식(동결 · 이미지 고정 · 재측정 루프 · 결과 폴더)만 따른다.
@@ -64,7 +64,7 @@
 | `clock-offset.json` | run19 | 부하 앞 · 뒤 시계 차(lib.sh clock_offset) |
 | `timeline-stats.jsonl` | run19 | `docker stats` 1초 — 이 프로젝트 app · db · redis만: `{t_ms(PC), Name, CPUPerc, MemUsage, …}` |
 | `timeline-host.jsonl` | run19 | 호스트 감시(Q/A 37 — **읽기만**: `/proc/stat` 첫 줄 · CPU 수 · `docker stats --no-stream` 전체의 이름 · CPU — 상주 컨테이너에 명령을 보내지 않는다) 표본 주기 `stats_s`: `{t_ms(PC), stat, ncpu, ctrs:[{Name, CPUPerc}]}` |
-| `timeline-client.jsonl` | run19 | k6 PC 5초: `{t, k6_pcpu, k6_rss_kb, load, mem_avail_kb}` — k6 값은 **run19가 띄운 측정 k6의 PID**(`.k6.pid` — 이름으로 고르지 않는다 · 하네스 리뷰 루프 2 L5) · k6가 없으면 null |
+| `timeline-client.jsonl` | run19 | k6 PC 5초: `{t, k6_pcpu, k6_rss_kb, load, mem_avail_kb, stat, ncpu, k6_ticks, sse_ticks}` — k6 값은 **run19가 띄운 측정 k6의 PID**(`.k6.pid` — 이름으로 고르지 않는다 · 하네스 리뷰 루프 2 L5) · k6가 없으면 null. PC 감시(Q/A 44 — **읽기만**): `stat` = 이 PC `/proc/stat` 첫 cpu 줄(누적 jiffies) · `ncpu` = `^cpu[0-9]` 줄 수 · `k6_ticks` · `sse_ticks` = run19가 띄운 k6 · sse19(`.sse.pid`)의 누적 CPU(`/proc/<pid>/stat` utime + stime jiffies — 없거나 못 읽으면 null). 이 PC의 다른 프로세스에는 아무 명령도 보내지 않는다. smoke19-164i까지의 회차에는 이 네 칸이 없다 |
 | `consistency.json` | lib.sh | `/internal/consistency` — `v_*` 키가 위반 수. **필수 키 = `plan19.CONSISTENCY_KEYS`**(앱 `LoadtestDataService.consistency`의 `v_*` 10개 — `v_counter_mismatch`는 앱 기본 매수 방식 counter-upsert-precheck라 나온다) — 모두 있고 숫자여야 한다(하네스 리뷰 루프 3 codex 3) |
 | `db-dump.json` | run19 | `{seats, available, held:[HELD 좌석 id], reserved, holds:[{seat, user, held_ms, expires_ms}], now_ms}` — `held`는 쓰기 기록 대조(최종 상태 — 명세 Q/A 33 ②) · `now_ms`(덤프 완료 · DB 시계)는 홀드 TTL 검사(§4 — 덤프 구간) |
 | `app.log.gz` · `db.log.gz` · `redis.log.gz` · `logs-status.txt` | run19 | 컨테이너 로그(회차 시작부터) |
@@ -131,6 +131,7 @@
   `throttle{app|db{missing, path, n, nr_periods_delta, nr_throttled_delta, throttled_ms_delta, usage_cores_mean(부하 창 — 마지막 − 처음 표본), by_window[{t0, t1, 같은 칸}](판정 구간마다), increments[[t_ms, d_nr_throttled, d_throttled_ms]](스로틀이 늘어난 표본 간격 — 300개까지), truncated}, missing[역할]}` ·
   sse는 `sse_window_problems`(codex 3 — §8 `sse-window-missing`).
 - 공통(하네스 리뷰 루프 1): `coverage{stats:[계단마다 {app|db|redis: {n, max_gap_ms}}], pc{n, max_gap_ms}}`(K4) · `send{lag_n, lag_ms_p50 · p99 · max, skipped[], over_steps[], k6_pcpu_max, pc_cpus}`(K12) ·
+  `pc{windows:[판정 구간마다 {n, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}`(PC 감시 Q/A 44 — §8 `pc-busy` · 코어 단위 · 창 = `coverage.windows`) ·
   `hold_ttl_check{first_hold_t0, k6_end_ms, dump_now_ms, ttl_ms}`(K6 · 루프 2 L1 — `k6_end_ms` = `k6-window.t1_ms` + `clock_offset_ms_given`) · sse는 `sse.hold` · `sse.open`(§7).
 - `steps[i]` = `{step, rate, planned, iterations, dropped, n, ok, s5, conn, oth, judged, gzip, view_p50, view_p99, ttfb_p99, cl_p50, data_received, hold_n, hold_fail, hold_p50, hold_p99, hold_p99_inf,
   hold_p99_ok, hold_required, pick_n, pick_s5, pick_conn, pick_dropped, conn_tmo, err_rate, pass, why[]}`.
@@ -208,7 +209,7 @@
 
 ## 8. 무효 사유와 분류(M4)
 
-status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summarize19.kind_of` = `campaign19.sh kind_of`): 아래 환경 사유(`host-busy` · `host-unreadable` 포함)가 하나라도 있으면 env · 그 밖 무효 = harness · defect는 재측정하지 않고 멈춘다(campaign exit 9).
+status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summarize19.kind_of` = `campaign19.sh kind_of`): 아래 환경 사유(`host-busy` · `host-unreadable` · `pc-busy` 포함)가 하나라도 있으면 env · 그 밖 무효 = harness · defect는 재측정하지 않고 멈춘다(campaign exit 9).
 
 | 사유 | 분류 | 조건 |
 |---|---|---|
@@ -219,6 +220,8 @@ status = `ok` · `invalid:<사유,…>` · `defect:consistency`. 분류(`summari
 | `host-busy` | 환경 | 판정 구간(계단마다 · sse는 부하 창) **측정 밖 컨테이너**(`timeline-host.jsonl` docker stats 중 이름이 `<프로젝트>-`로 시작하지 않는 것) CPU 합의 평균 > `HOST_OTHER_CPU_MAX`(1코어 — Q/A 37). 평균인 까닭: 측정을 흔드는 것은 구간 동안 빼앗긴 CPU 총량이고 단일 표본 튐(p90)은 표본 30개 안팎에서 흔들린다. 호스트 전체(`/proc/stat` 차분) · 호스트 − 이 프로젝트(표본기 · dockerd · OS 포함)는 기록만 |
 | `host-unreadable` | 환경 | 판정 구간 동안 측정 밖 컨테이너 CPU를 **하나도 못 읽음**(`other_readable` 0 · `unreadable` > 0 — 상한 판정 불가 · 0으로 두고 통과시키지 않는다 · 재측정 — 하네스 리뷰 루프 5 codex 2 · OQ4). 일부만 못 읽으면 그 컨테이너만 빼고 수를 기록(아래) · 측정 밖 컨테이너가 없으면(로컬) 판정 그대로 |
 | `host-stats-missing` · `host-sample-sparse` | 하네스 | `timeline-host.jsonl` 없음 · 판정 구간 호스트 표본(stat · 컨테이너 목록을 읽었고 이 프로젝트 앱 컨테이너가 든 줄)이 없거나 최대 간격 > `STATS_MAX_GAP_S`(`stats-sparse`와 같은 규칙). CPU 값을 못 읽은('--') **측정 밖** 컨테이너는 그 컨테이너만 빼고 표본을 쓴다(`unreadable` 수 기록) · **이 프로젝트** 컨테이너를 못 읽은 표본만 버린다(루프 4 P7). 측정 밖 컨테이너가 있는데 **하나도 못 읽은 표본**은 측정 밖 CPU 결측 — 0으로 평균에 넣지 않고(`other_cpu_mean` = 읽은 표본만) 결측 표본을 뺀 표본으로 간격 규칙을 다시 적용(`n_other` · `max_gap_other_ms` · `other_missing_samples` — 하네스 리뷰 루프 6 Opus 1) · 측정 밖 컨테이너가 아예 없는 표본(로컬)은 0 |
+| `pc-busy` | 환경 | PC 감시(Q/A 44 — Q/A 37의 PC 쪽 짝): 판정 구간(`host-busy`와 같은 창 — 계단마다 · sse는 쓰기 창 + 열기 창) PC 표본(`timeline-client.jsonl` 5초) 사이 **측정 밖 PC CPU** = PC 전체 바쁨(`stat` 차분 — (1 − Δidle(idle + iowait) ÷ Δtotal) × `ncpu`) − k6 − sse19(누적 CPU 차분 ÷ 코어당 jiffies — `k6_ticks`가 없는 표본은 `k6_pcpu` ÷ 100(ps 수명 평균)으로 대신 · k6 창 밖은 0 · `sse_ticks` 없으면 0)의 평균 > `PC_OTHER_CPU_MAX`(2코어). **계단 통과 여부와 무관 — 과부하 허용(`overload_tolerated`) 대상이 아니다**(PC가 부하를 제때 못 만들면 계단 어김도 PC 탓일 수 있다 — smoke19-164i bytes-gzip 4셀). 측정 밖 몫에는 표본기 · ssh · OS도 든다(기본값은 조용한 PC 기준선으로 고정 커밋에서 확정) |
+| `pc-stat-missing` | 하네스 | `timeline-client.jsonl` 전체에 읽히는 `stat`(`cpu …`) · `ncpu` 칸이 없음(smoke19-164i까지의 형식 포함) — PC 감시 판정 불가. 판정 구간 안 측정 밖 몫을 계산한 표본(앞 표본과 `stat` 차분 · k6 창 안이면 k6 값이 있어야 함 — 못 읽은 k6를 0으로 빼지 않는다)이 없거나 최대 간격 > `PC_SAMPLE_MAX_GAP_S`면 `pc-sample-sparse`(아래 · 같은 사유) |
 | `plan-mismatch` | 하네스 | 회차 `plan.json` ≠ `plan19.render`(단계 · 셀 · rep · 앱 CPU — `smoke` · `over` · `local` 칸이 참이면 다름) 또는 `meta.json`의 단계 · 셀 · rep · 앱 CPU · 자리가 다르거나 `smoke` · `local` 참 · 파일 없음(하네스 리뷰 루프 3 codex 1). status 파일이 아니라 **캠페인이 계단 상태(`stair_state`) · sse 재개(`campaign19.sh sst_of` · `summarize19.py --plan-check`)에서 판정** — 재측정(앞 시도로 옮겨 남김) · 표(`per_c.plan_mismatch_reps`) · sse 표에서 뺀다. 캠페인은 `smoke19-` id를 받지 않는다(exit 2) |
 | `pc-cpus-missing` · `send-lag-missing` | 하네스 | `k6-window.json`에 `pc_cpus` 없음 · 송신 지연을 잴 행(`v` · `m`)이 있는데 하나도 못 잼(`ss` 없음) |
 | `stats-sparse` · `pc-sample-sparse` | 하네스 | 판정 구간(계단마다 · sse는 부하 창 + 열기 창 [`t_start_ms` − `SSE_MEM_WIN_S`, `t_opened_ms` + `SSE_MEM_WIN_S`] 따로 — 루프 4 P6 · `host-sample-sparse` · `host-busy`도 같은 창)의 app · db · redis docker stats 표본이 없거나 최대 간격(앞뒤 끝 포함) > `STATS_MAX_GAP_S`(10초) · 부하 창 PC 표본이 없거나 최대 간격 > `PC_SAMPLE_MAX_GAP_S`(15초)(K4). **표본 = 파싱 가능한 값을 가진 행**(하네스 리뷰 루프 2 L4 — docker stats는 CPU · 메모리 둘 다 · PC는 `k6_pcpu` · `mem_avail_kb` 둘 다 — '--' · null 행은 세지 않는다) · sse 연결당 메모리 창(§4)에 앱 메모리 표본 0(L10) |

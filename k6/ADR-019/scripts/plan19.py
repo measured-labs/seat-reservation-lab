@@ -148,6 +148,9 @@ COLLECT_S = 30                         # 부하 뒤 덤프까지의 수집 몫(�
 # 하네스 리뷰 루프 3(고정(2026-11-24 · 하네스 리뷰 루프 3) — 결과를 본 뒤 바꾸지 않는다)
 HOST_OTHER_CPU_MAX = 1.0               # Q/A 37 — 측정 밖 컨테이너(.164 docker stats 전체 중 이 프로젝트 밖) CPU 합의 판정 구간 평균 상한(코어). 넘으면 환경 무효 host-busy.
                                        #   평균인 까닭: 측정을 흔드는 것은 판정 구간 동안 빼앗긴 CPU 총량이고, docker stats 한 표본의 순간 튐(p90)은 표본 30개 안팎에서 흔들린다
+PC_OTHER_CPU_MAX = 2.0                 # 고정(2026-11-24 · Q/A 44) — PC 쪽 짝(Q/A 37): 판정 구간(host_check와 같은 창) PC 표본 사이 PC 전체 바쁨(/proc/stat 차분) − 측정
+                                       #   프로세스(k6 · sse19 누적 CPU 차분 — 없으면 k6 ps pcpu)의 평균 상한(코어 — 24코어 PC). 넘으면 환경 무효 pc-busy(계단 통과와 무관 — 과부하 허용 대상 아님).
+                                       #   기본값 2코어는 메인이 정함 — 조용한 PC 기준선을 재고 고정 커밋에서 확정(smoke19-164i: PC 부하 평균 43~65일 때 bytes-gzip 4셀이 PC 탓 실패)
 WRITE_AMBIGUOUS_MAX = 0.05             # codex 4 — 쓰기 기록 대조에서 커밋 순서가 모호한 좌석(같은 좌석의 쓰기 구간이 겹침) ÷ 쓴 좌석 상한(SAMPLE_MISSING_MAX와 같은 5%).
                                        #   넘으면 하네스 무효 write-record-ambiguous(대조가 좌석 대부분을 확인하지 못함)
 # 하네스 리뷰 루프 5(고정(2026-11-24 · 하네스 리뷰 루프 5) — 결과를 본 뒤 바꾸지 않는다)
@@ -470,7 +473,7 @@ def render(stage, cell, rep, cpus=None, over=None):
                   "stats_max_gap_s": STATS_MAX_GAP_S, "pc_sample_max_gap_s": PC_SAMPLE_MAX_GAP_S, "server_sat_frac": SERVER_SAT_FRAC,
                   "send_lag_p99_max_ms": SEND_LAG_P99_MAX_MS, "k6_cpu_sat_frac": K6_CPU_SAT_FRAC,
                   "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000, "sse_mem_win_s": SSE_MEM_WIN_S,
-                  "host_other_cpu_max": HOST_OTHER_CPU_MAX, "write_ambiguous_max": WRITE_AMBIGUOUS_MAX, "warmup_drop_max": WARMUP_DROP_MAX},
+                  "host_other_cpu_max": HOST_OTHER_CPU_MAX, "pc_other_cpu_max": PC_OTHER_CPU_MAX, "write_ambiguous_max": WRITE_AMBIGUOUS_MAX, "warmup_drop_max": WARMUP_DROP_MAX},
         "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S, "quiet_max_s": QUIET_MAX_S,
         "k6": {"script": "k6/ADR-019/scenarios/map19.js", "env": k6env, "est_s": round(est)},
         "order": {"seq": next((q for q, rr, cc in order(stage) if (rr, cc) == (rep, cell)), None) if stage in CAMPAIGN_STAGES else None},
