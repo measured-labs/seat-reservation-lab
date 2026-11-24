@@ -83,6 +83,7 @@
 | 11-24 17:5x | .164 확인 smoke19-164h(SHA 425714e73): 3회차 모두 ok · **none-gzip 10코어 · 300/s 2번 통과**(조회 p99 22.6 · 23.1ms · 앱 CPU 4.06 · 4.12 · 스로틀 0) · GC 로그 수집 정상(판정 구간 minor 67~68 · major 0~1 · 최대 정지 0.04ms) · 스로틀 수집 정상 · ttl1-bytes-gzip 1코어 · 300/s 못 버팀(스로틀 1,294번 · 합계 약 1,839초 · 예열 누락 94%) — CS-1의 '쿼터에 걸려 멈춤'이 숫자로 보임 | 하네스 리뷰 루프 6 |
 | 11-24 18:2x | 하네스 리뷰 루프 6 packet(scratchpad/adr019m/hv6 · **리뷰한 SHA 005d6bdf2** · 누적 6,610 + 수정분 1,194 · 가림 0) → codex high 2(중간) ∥ Opus(300,436 토큰) 낮음 1 + OQ 2 · 메인 재현(hv6repro): 잘린 rows19.log.gz → 요약기 EOFError(→ summarize-failed → 캠페인 중단) 재현 · 예열 pick 미확인 · 측정 밖 CPU 일부 표본 0 처리는 코드로 확인 · OQ1(v_counter_mismatch 조건부) = smoke19-164h consistency 읽힘(unreadable []) → 닫음 · OQ2(예열 누락 상한 근거 T 300) = 164h 예열 누락 0 · 0.6% → 닫음 · 사용자 결정 '고치고 고친 곳만 재점검 후 닫음'(user override — 지적 12 → 7 → 5 → 3 · 높음 0) | 수정 워커 |
 | 11-24 18:1x | 하네스 루프 6 수정 워커 회수(Opus · 160,901 토큰 · 17:53~18:09): R1 = 예열 검사에 pick(쓰기) 계획 150 · 실행 · 누락 대조(최대 계단 · 상한 WARMUP_DROP_MAX 0.15 그대로 · pick 지표 둘 다 없으면 warmup-short) · R2 = 산출물 손상(rows19.log.gz · sse-conns · sse-frames · 판정 JSON)을 `artifact-corrupt:<파일>` 하네스 무효로(재측정 상한에 태움 · 코드 예외만 summarize-failed) · R3 = 측정 밖 컨테이너를 하나도 못 읽은 표본은 결측(0 아님) · 읽은 표본만으로 간격 · 평균 · 새 시험 수정 전 실패(`KeyError: 'pick'` · `EOFError` · `기대 ['host-busy'] · 실제 []`) → 87/87 · 메인 재실행 87/87 · 메인 재현 다시 C2 → `invalid:artifact-corrupt:rows19.log.gz,no-holds` · 새 고정 값 없음 · 커밋 f09a08c93 | 고친 곳만 재점검 |
+| 11-24 18:3x | 고친 곳만 재점검(codex high · 미러 f09a08c93 · 수정분 471줄): R2 · R3 고쳐짐 · R1 부분(누락 수만 비교 — 실행 0 · 누락 0이면 ok · 조회도 같음) · 새 결함 없음 → 수정 워커(Opus · 18:18~18:25): 모자란 비율 = max(누락, 계획 − 실행, 0) ÷ 계획(조회 · pick) · 수정 전 실패(`KeyError: 'short_frac'` · 판정 확인 pick 0/0 · 조회 0/0 → ok) · 옛 식으로 되돌리면 새 시험 실패(고장 내기) · 164h 실측 c10 short_frac 0 · 0.0057(정상 회차 안 걸림) · 메인 재실행 88/88 · 커밋 a29de8f38 · **하네스 리뷰 마감**(루프 1~6 · 사용자 결정 '고치고 고친 곳만 재점검 후 닫음' · 마지막 하네스 코드 a29de8f38) | .164 17셀 스모크 |
 
 ## 리뷰 ledger
 
@@ -132,7 +133,7 @@
 | N1~N10 | h3 | codex 1~8 · opus F1 · OQ1~3 | (codex 원문 scratchpad/adr019m/hv3/res/codex.md · 재현 hv3repro) | 실행 6 · 코드로 2 · 문서 1 · 사용자 결정 3 | 데이터 · 검증 · 계약 · 문서 | 채택 — 하네스 루프 3 · Q/A 35~38 | fixed(f1a73de5b) |
 | P1~P7 | h4 | codex 1~4 · opus 1~3 | (codex scratchpad/adr019m/hv4/res/codex.md · opus 회수 보고 · 재현 hv4repro) | 실행 3 · 코드로 4 | 계약 · 데이터 · 검증 · 가용성 | 채택 — 하네스 루프 4 | fixed(603b7c81a) |
 | Q1~Q7 | h5 | codex 1~3 · opus 1~2 · OQ 2 · 4 | (codex scratchpad/adr019m/hv5/res/codex.md · opus 회수 · 재현 hv5repro) | 실행 3 · 코드로 4 | 검증 · 데이터 | 채택 — 하네스 루프 5 | fixed(005d6bdf2) |
-| R1~R3 | h6 | codex 1~2 · opus 1 | (codex scratchpad/adr019m/hv6/res/codex.md · 재현 hv6repro) | 실행 1 · 코드로 2 | 데이터 · 검증 | 채택 — 하네스 루프 6(마지막 · 재점검 후 닫음) | open |
+| R1~R3 | h6 | codex 1~2 · opus 1 | (codex scratchpad/adr019m/hv6/res/codex.md · 재현 hv6repro) | 실행 1 · 코드로 2 | 데이터 · 검증 | 채택 — 하네스 루프 6(마지막 · 재점검 후 닫음) | fixed(f09a08c93 · R1 잔여 a29de8f38) |
 
 ## CS 이슈
 
