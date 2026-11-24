@@ -271,7 +271,7 @@ abort19() {
 proc_ticks19() {   # 인자: PID 파일("PID 시작시각" — pidfile19) → "누적 CPU 시작시각" — 누적 CPU = utime + stime jiffies(/proc/<pid>/stat 14 · 15번째 칸) · 시작 시각 =
   # 22번째 칸(부팅 뒤 jiffies — PID 재사용 판별 · 재점검 PC 5). 이름(괄호)에 공백 · 괄호가 들 수 있어 마지막 ') ' 뒤에서 센다(3번째 칸 = $1). 없거나 못 읽으면 "null null".
   # PID 파일에 적은 시작 시각과 지금 시작 시각이 다르면(그 PID가 다른 프로세스로 재사용됨 — 재점검 PC 2-5) "null null". 읽기만
-  local p s0 f; { read -r p s0 < "$1"; } 2>/dev/null
+  local p="" s0="" f; { read -r p s0 < "$1"; } 2>/dev/null
   [[ "$p" =~ ^[0-9]+$ ]] || { echo null null; return; }
   f=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null)
   awk -v s0="$s0" '{ if (NF >= 20 && $12 ~ /^[0-9]+$/ && $13 ~ /^[0-9]+$/ && $20 ~ /^[0-9]+$/ && (s0 == "" || s0 == $20)) print $12 + $13, $20; else print "null null" }' <<< "${f:-x}"
@@ -286,7 +286,7 @@ k6pid_line19() {   # 인자: k6 PID 파일 — 실행기가 띄운 k6의 PID로 
   # PID 파일 — 이 PC의 다른 프로세스에는 아무 명령도 보내지 않는다 · kill -0은 실행기가 띄운 k6가 살아 있는지 확인만) → summarize19 pc_check
   # PID 재사용(재점검 PC 2-5): PID 파일에 적은 시작 시각과 다르면 그 PID는 다른 프로세스 — kill -0 · ps(client_line14)가 그것을 볼 수 있으니 k6 칸을 null로 둔다
   # (ps 뒤 한 번 더 대조 — 그 사이 재사용). 표본기는 읽기만이라 다른 프로세스를 봐도 해는 없다
-  local p s0 line="" st nc kt ks stt sts; { read -r p s0 < "$1"; } 2>/dev/null
+  local p="" s0="" line="" st nc kt ks stt sts; { read -r p s0 < "$1"; } 2>/dev/null
   read -r kt ks <<< "$(proc_ticks19 "$1")"
   if [[ "$p" =~ ^[0-9]+$ ]] && [[ -z "$s0" || "$ks" == "$s0" ]] && kill -0 "$p" 2>/dev/null; then
     line=$(client_line14 "$p")

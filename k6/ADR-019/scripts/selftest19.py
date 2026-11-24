@@ -63,6 +63,14 @@ def raises(fn, exc=SystemExit):
     raise AssertionError(f"{exc.__name__} 기대")
 
 
+SH_OPTS = "set -uo pipefail\n"   # run19.sh · campaign19.sh 21행과 같은 셸 옵션 — 떼어 낸 함수도 실제 실행과 같은 옵션으로 돌린다
+
+
+def sh_run(script, **kw):
+    """셸 함수 조각을 실제 실행과 같은 옵션(SH_OPTS)으로 bash -c에서 돌린다."""
+    return subprocess.run(["bash", "-c", SH_OPTS + script], capture_output=True, text=True, **kw)
+
+
 # ---- plan19 -----------------------------------------------------------------------------------------------------------------------
 @test
 def cells_17():
@@ -436,7 +444,7 @@ def kind_of_py_and_sh():
     start = src.index("kind_of() {")
     fn = src[start:src.index("\n}\n", start) + 3]
     script = fn + "\n" + "\n".join(f"kind_of '{s}'" for s, _ in CASES)
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split()
+    out = sh_run(script, check=True).stdout.split()
     eq(out, [k for _, k in CASES], "campaign19.sh kind_of")
 
 
@@ -1043,7 +1051,7 @@ def k6_quiet_and_hold_ttl():
     fn = src[start:src.index("\n}\n", start) + 3]
     with tempfile.TemporaryDirectory() as tmp:
         script = ('hreason() { echo "$1" >> "$DIR/harness-reasons.txt"; }\n' + fn + f'DIR={tmp}; BASE_URL=http://127.0.0.1:9; QUIET_MAX_S=2\nquiet19 warmup\nquiet19 load\n')
-        subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+        sh_run(script, timeout=60)
         eq((Path(tmp) / "harness-reasons.txt").read_text().split(), ["quiet-timeout", "quiet-timeout-load"])
 
 
@@ -1449,7 +1457,7 @@ def l5_pc_sampler_uses_launched_k6_pid():
         script = (f'export PATH={b}:$PATH\nclient_line14() {{ echo "pid=$1"; }}\n' + fn +
                   f'sleep 30 & P=$!\necho $P > {tmp}/k6.pid\nk6pid_line19 {tmp}/k6.pid\necho "want=$P"\nkill $P\n'
                   f'k6pid_line19 {tmp}/none.pid\n')
-        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+        out = sh_run(script, timeout=60).stdout.splitlines()
         want = next(x for x in out if x.startswith("want="))[5:]
         eq(out[0], f"pid={want}", "기록 PID = 실행기가 띄운 k6")
         assert '"k6_pcpu":null' in out[-1], out
@@ -2122,7 +2130,7 @@ def pc5_proc_ticks_records_start_time():
         script = (f'client_line14() {{ echo "{{\\"t\\":\\"x\\",\\"k6_pcpu\\":1}}"; }}\n' + fns +
                   f'"{b}/x) y" 30 & P=$!\necho $P > {tmp}/k6.pid\nsleep 0.2\ncat /proc/$P/stat\nproc_ticks19 {tmp}/k6.pid\n'
                   f'SSE_PIDF={tmp}/k6.pid k6pid_line19 {tmp}/k6.pid\nproc_ticks19 {tmp}/none.pid\nkill $P\n')
-        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+        out = sh_run(script, timeout=60).stdout.splitlines()
     raw = out[0]
     assert "(x) y)" in raw, raw   # 이름에 ') '가 든 프로세스
     ticks, start = out[1].split()
@@ -2153,7 +2161,7 @@ def pc6_pid_file_start_time_guards_reuse():
                   f'echo "$P" > {tmp}/k6.pid\nproc_ticks19 {tmp}/k6.pid\n'
                   f'pidfile19 {tmp}/k6.pid $P\ntouch {tmp}/swap\nk6pid_line19 {tmp}/k6.pid\nrm -f {tmp}/swap\n'
                   f'kill $P\nwc -l < {tmp}/ps.calls\nls {tmp}\n')
-        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+        out = sh_run(script, timeout=60).stdout.splitlines()
     pid, start = out[0].split()
     assert pid.isdigit() and start.isdigit(), out
     j = json.loads(out[1])
@@ -2166,6 +2174,35 @@ def pc6_pid_file_start_time_guards_reuse():
     eq((j["k6_pcpu"], j["k6_ticks"], j["k6_start"]), (None, None, None), j)
     eq(out[6], "2", "시작 시각이 다른 PID에는 ps(client_line14)를 부르지 않는다(첫 표본 · 재사용 흉내 표본만)")
     eq(out[7:], ["k6.pid", "ps.calls"], "temp 파일을 남기지 않는다")
+
+
+@test
+def pc7_sampler_survives_missing_pid_file():
+    """smoke19-164j 회귀: run19.sh는 set -uo pipefail로 돈다. k6가 뜨기 전 첫 표본(PID 파일 없음)에서 k6pid_line19 · proc_ticks19가 설정되지 않은 변수를
+    참조해 표본 루프가 죽으면 timeline-client.jsonl이 0줄이 된다 — 없으면 k6 칸이 null인 한 줄을 남기고, 나중에 PID 파일이 생겨도 같은 셸에서 줄이 계속 쌓여야 한다."""
+    src = (HERE / "run19.sh").read_text()
+    assert "\n" + SH_OPTS in src, "selftest SH_OPTS = run19.sh의 셸 옵션"
+    fns = ""
+    for name in ("proc_ticks19() {", "pidfile19() {", "k6pid_line19() {"):
+        s = src.index(name)
+        fns += src[s:src.index("\n}\n", s) + 3]
+    with tempfile.TemporaryDirectory() as tmp:
+        # start_stats19의 client 루프처럼 같은 셸에서 여러 번 부른다 — 첫 표본 뒤에 k6를 띄우고 PID 파일을 적는다(SSE_PIDF = 없는 파일 · resource 단계와 같다)
+        script = (f'client_line14() {{ echo "{{\\"t\\":\\"x\\",\\"k6_pcpu\\":1.5,\\"k6_rss_kb\\":9}}"; }}\n' + fns +
+                  f'SSE_PIDF={tmp}/sse.pid\n'
+                  f'for i in 1 2 3; do k6pid_line19 {tmp}/k6.pid >> {tmp}/client.jsonl; '
+                  f'[[ $i == 1 ]] && {{ sleep 30 & P=$!; pidfile19 {tmp}/k6.pid $P; }}; done\n'
+                  f'kill $P\nproc_ticks19 {tmp}/none.pid\nproc_ticks19 ""\nunset SSE_PIDF\nk6pid_line19 {tmp}/none.pid\necho end\n')
+        r = sh_run(script, timeout=60)
+        lines = (Path(tmp) / "client.jsonl").read_text().splitlines() if (Path(tmp) / "client.jsonl").exists() else []
+    out = r.stdout.splitlines()
+    eq(len(lines), 3, f"PID 파일이 없던 첫 표본 뒤에도 줄이 쌓인다 — stderr {r.stderr.strip()!r}")
+    j = [json.loads(x) for x in lines]
+    eq((j[0]["k6_pcpu"], j[0]["k6_ticks"], j[0]["k6_start"], j[0]["sse_ticks"]), (None, None, None, None), "PID 파일 없음 = k6 칸 null")
+    for x in j[1:]:
+        eq((x["k6_pcpu"], isinstance(x["k6_ticks"], int), isinstance(x["k6_start"], int), x["sse_ticks"]), (1.5, True, True, None), x)
+    eq(out[:2], ["null null", "null null"], "없는 PID 파일 · 빈 경로")
+    eq((json.loads(out[2])["k6_pcpu"], json.loads(out[2])["sse_ticks"], out[3:]), (None, None, ["end"]), out)
 
 
 def _null_k6(d):
