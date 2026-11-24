@@ -182,6 +182,11 @@ run_one() {   # 인자: rep cell attempt [cpus] — 자리 = cell(sse) · cell/c
   return 0
 }
 streak=0
+# 재개 전 기존 결함(하네스 리뷰 루프 4 P1 · M3): 앞 실행이 남긴 defect:* 자리가 있으면 다른 자리를 재지 않고 곧바로 멈춘다(exit 9 — 추가 RUN 없음)
+defects=$(while read -r seq k c; do [[ -n "$seq" ]] || continue
+  if [[ "$STAGE" == resource ]]; then a="$(next_of "$k" "$c")"; [[ "$a" == *defect:* ]] && echo "#$seq rep$k $c $a"
+  else [[ "$(kind_of "$(st_of "$k" "$c")")" == defect ]] && echo "#$seq rep$k $c $(st_of "$k" "$c")"; fi; done <<< "$ORDER")
+if [[ -n "$defects" ]]; then echo "$(date -Is) 멈춤: 기존 결함 자리 $(wc -l <<< "$defects")개 — $(tr '\n' ' ' <<< "$defects")(M3 · 재측정하지 않고 보고)" | tee -a "$LOG" >&2; final_down; exit 9; fi
 if [[ "$STAGE" == resource ]]; then
   MAX_RUNS_PER_SLOT=$(( $(wc -w <<< "$LADDER") * 5 ))   # 계단마다 처음 1 + 환경 2 + 하네스 2 — 넘으면 하네스 결함(무한 반복 방지)
   while read -r seq k c; do
@@ -194,6 +199,7 @@ if [[ "$STAGE" == resource ]]; then
       n=$((n + 1)); (( n <= MAX_RUNS_PER_SLOT )) || { echo "멈춤: rep$k $c 계단 오르기가 끝나지 않음($n회)" | tee -a "$LOG" >&2; final_down; exit 2; }
       run_one "$k" "$c" "$att" "$cpus"
     done
+    [[ "$act" == *defect:* ]] && { echo "멈춤: rep$k $c $act — 결함(M3) · 재측정하지 않고 보고" | tee -a "$LOG" >&2; final_down; exit 9; }
     [[ "$act" == done* ]] || { echo "멈춤: rep$k $c 다음 단계 판정 '$act'" | tee -a "$LOG" >&2; final_down; exit 2; }
     for tok in $act; do
       case "$tok" in
@@ -216,7 +222,7 @@ else
     ran=0
     while read -r seq k c; do
       st=$(sst_of "$k" "$c"); kd=$(kind_of "$st")
-      [[ "$kd" == valid ]] && continue
+      [[ "$kd" == valid || "$kd" == defect ]] && continue   # 결함 자리는 재측정하지 않는다(P1 — 위 기존 결함 검사 · run_one exit 9가 먼저 멈춘다)
       hist=$(attempts_of "$k" "$c"); n=$(wc -l <<< "$hist")
       used=$(head -n $(( n - 1 )) <<< "$hist" | while IFS= read -r s; do kind_of "$s"; done | grep -cx "$kd"); (( n > 1 )) || used=0
       (( used < 2 )) || continue

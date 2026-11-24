@@ -219,6 +219,8 @@ K6_SCRIPT="$K6_TREE/$(P .k6.script)"
 HREASONS="$DIR/harness-reasons.txt"; : > "$HREASONS"
 hreason() { grep -qxF "$1" "$HREASONS" 2>/dev/null || echo "$1" >> "$HREASONS"; echo "$(date -Is) harness: $1" >> "$DIR/errors.log"; }
 snap19() { python3 -I "$S19/summarize19.py" --snap "$BASE_URL" > "$DIR/snap-$1.json" 2>>"$DIR/errors.log" < /dev/null || { rm -f "$DIR/snap-$1.json"; hreason app-snap-failed; }; }
+# 관측(Q/A 41 — 판정에 쓰지 않음): JIT 컴파일 시간 스냅숏(예열 전 · 예열 뒤 시드 전) — 실패해도 무효 사유를 남기지 않는다(summarize19 jit.missing)
+snapjit19() { python3 -I "$S19/summarize19.py" --snap "$BASE_URL" jvm.compilation.time > "$DIR/snap-jit-$1.json" 2>>"$DIR/errors.log" < /dev/null || rm -f "$DIR/snap-jit-$1.json"; }
 logs19() {
   local c rc1 rc2 nstart
   for c in app db redis; do
@@ -364,12 +366,14 @@ remote "docker ps --filter label=com.docker.compose.project=$PROJECT19 --filter 
 [[ "$(grep -c . "$DIR/app-instances.txt")" == 1 ]] || abort19 app-instances-not-one
 reset_with_retry "$DIR" 1 "$SEATS" > /dev/null || abort19 reset-failed
 mkdir -p "$DIR/warmup"
+snapjit19 prewarm
 W_STEPS="$(P .warmup.rate)" W_S="$(P .warmup.s)" W_W="$(P .warmup.w)"
 k6env_of STAGE=warmup STEPS="$W_STEPS" STEP_S="$W_S" STEP_WARM_S=0 W_RATE="$W_W" SAMPLE_EVERY=0 USER_BASE=9000000 \
   VIEW_VUS="$(python3 -c "import math,sys; r=float(sys.argv[1]); p=max(10,math.ceil(r*0.65)); print(f'{p}:{2*p}')" "$W_STEPS")" PICK_VUS="60:120"
 env "${K6_RUN[@]}" CLOCK_OFFSET_MS=0 BASE_URL="$BASE_URL" OUT_DIR="$DIR/warmup" "$K6_BIN" run --quiet "$K6_SCRIPT" > "$DIR/warmup/k6.log" 2>&1 < /dev/null
 WARM_RC=$?; (( WARM_RC == 0 )) || abort19 warmup-failed
 quiet19 warmup
+snapjit19 warmed
 RESET_TIMEOUT=600 reset_with_retry "$DIR" 1 "$SEATS" > "$DIR/seed.json" || abort19 seed-failed
 CLK0=$(clock_offset 2>>"$DIR/errors.log" < /dev/null)
 OFF_MS=$(jq -r 'if (.offset_s | type) == "number" then (.offset_s * 1000 | round) else "" end' <<< "${CLK0:-null}" 2>/dev/null)

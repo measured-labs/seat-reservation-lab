@@ -13,7 +13,9 @@ Q/A 31 판정 — 최소 D 추정 코어 · 헛선점 상한 · 동률 규칙 ·
 하네스 리뷰 루프 2(L1~L11 — 홀드 TTL 두 구간 · SSE 열기 단계 서버 쪽 = 결과 · 설명 안 되는 화면 값 · 파싱 가능한 표본 · k6 PID · 표본 모양 · 무한대 중앙값 ·
 헛선점 분모 · identity 회선 사용률 · SSE 메모리 창 · 후보 아닌 셀 stuck = 잠정 판정) ·
 하네스 리뷰 루프 3(M1~M8 · Q/A 36~38 · F1 — 계획 대조 · 헛선점 결측 = 판정 불가 · 정합성 필수 키 · 겹친 쓰기 = 모호 · SSE 파싱 예외 · PC 메모리 창 ·
-좌석 맵 필드 다섯 · 클라이언트 시간 합 = 상한 근사 · 최대 계단 일부 어김 표지 · 호스트 감시 · 헛선점 +4%p · T 400 표기)."""
+좌석 맵 필드 다섯 · 클라이언트 시간 합 = 상한 근사 · 최대 계단 일부 어김 표지 · 호스트 감시 · 헛선점 +4%p · T 400 표기) ·
+하네스 리뷰 루프 4(P1~P7 · Q/A 41 — 재개 때 기존 결함 = exit 9 · 선점 기록 누락 · 모호 좌석의 화면 나이 제외 · 지표 조회 실패 = 결측 · 일부 회차 통과 = 사람 확인 ·
+SSE 열기 창 표본 덮개 · 못 읽은 측정 밖 컨테이너 · 예열 = 잰 부하 · JIT · warm_ratio 관측)."""
 import copy
 import gzip
 import json
@@ -480,11 +482,12 @@ def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None):
     m["dropped_iterations{scenario:pick}"] = {"values": {"count": 0}}
     (d / "k6-summary.json").write_text(json.dumps({"metrics": m}))
     w = plan["w_rate"]
-    rows = [{"k": "m", "st": 0, "it": j, "ss": t0, "t0": t0 + round(j * 1000 / w) + 1, "t1": t0 + round(j * 1000 / w) + 21, "s": 200} for j in range(3)]
-    rows += [{"k": "h", "st": 0, "el": 6000, "seat": 1, "s": 201, "t0": t0 + 1000, "t1": t0 + 1010, "ms": 10.0},
-             {"k": "h", "st": 0, "el": 7000, "seat": 2, "s": 201, "t0": t0 + 2000, "t1": t0 + 2010, "ms": 12.0},
-             {"k": "h", "st": 0, "el": 8000, "seat": 2, "s": 409, "c": "SEAT_NOT_AVAILABLE", "t0": t0 + 2500, "t1": t0 + 2505, "ms": 5.0},
-             {"k": "r", "st": 0, "seat": 1, "s": 204, "t0": t0 + 3000, "t1": t0 + 3008, "ms": 8.0}]
+    rows = [{"k": "m", "st": 0, "it": j, "ss": t0, "t0": t0 + round(j * 1000 / w) + 1, "t1": t0 + round(j * 1000 / w) + 21, "s": 200,
+             "cand": 20} for j in range(3)]   # 선점 후보가 있었던 반복(map19 m 행 cand) — 반복마다 h 행 하나(루프 4 P2)
+    rows += [{"k": "h", "st": 0, "el": 6000, "it": 0, "seat": 1, "s": 201, "t0": t0 + 1000, "t1": t0 + 1010, "ms": 10.0},
+             {"k": "h", "st": 0, "el": 7000, "it": 1, "seat": 2, "s": 201, "t0": t0 + 2000, "t1": t0 + 2010, "ms": 12.0},
+             {"k": "h", "st": 0, "el": 8000, "it": 2, "seat": 2, "s": 409, "c": "SEAT_NOT_AVAILABLE", "t0": t0 + 2500, "t1": t0 + 2505, "ms": 5.0},
+             {"k": "r", "st": 0, "it": 0, "seat": 1, "s": 204, "t0": t0 + 3000, "t1": t0 + 3008, "ms": 8.0}]
     if stage == "tfind":   # 계단 1의 판정 구간에도 선점 하나(판정 구간 선점 표본 0 = 어김)
         rows.append({"k": "h", "st": 1, "el": 26000, "seat": 3, "s": 409, "c": "SEAT_NOT_AVAILABLE", "t0": t0 + 26000, "t1": t0 + 26007, "ms": 7.0})
     if stage == "resource":
@@ -1362,8 +1365,8 @@ def l2_sse_open_server_side_is_result():
                                                      tweak=opened(2, timeout=True)))
         eq(status, "invalid:sse-open-timeout")
 
-        def no_writes(d):   # 쓰기 자체가 없음 — 선점 · 해제 성공 행 없음
-            rows_edit(d, lambda rs: [r for r in rs if r["k"] not in ("h", "r")])
+        def no_writes(d):   # 쓰기 자체가 없음 — 맵에 선점 후보가 없어(cand 0) 선점 · 해제 행 없음(cand > 0인데 h가 없으면 hold-rows-missing — 루프 4 P2)
+            rows_edit(d, lambda rs: [dict(r, cand=0) if r["k"] == "m" else r for r in rs if r["k"] not in ("h", "r")])
             (d / "db-dump.json").write_text(json.dumps({"held": [], "now_ms": T0 + 60_000}))
         out, status = summarize19.rep_summary(make_sse(f"{tmp}/e", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=no_writes))
         eq(status, "invalid:sse-no-writes")
@@ -1897,6 +1900,228 @@ def f1_no_stale_t500_text():
             assert "350MB/s" not in line, (p.name, n, line)
             if "500/s" in line or "T 500" in line:
                 assert "Q/A 34로 400" in line, (p.name, n, line)
+
+
+# ---- 하네스 리뷰 루프 4(P1~P7 · Q/A 41 · JIT 관측) -------------------------------------------------------------------------------------
+def _camp(tmp, stage, sim_lines, cid="sim19d"):
+    sim = Path(tmp) / f"sim-{stage}.txt"
+    sim.write_text("\n".join(sim_lines) + "\n")
+    r = subprocess.run(["bash", str(HERE / "campaign19.sh"), "--stage", stage, "--sha", "HEAD", "--simulate", "--worktree", "--results-root", f"{tmp}/res",
+                        "--sim-plan", str(sim), "--id", cid], capture_output=True, text=True, timeout=1800)
+    log = Path(tmp) / "res" / cid / stage / "CAMPAIGN.log"
+    return r, (log.read_text() if log.exists() else "")
+
+
+@test
+def p1_resume_existing_defect_stops():
+    """codex 1: 결함(defect:*)이 기록된 자리가 있는 캠페인을 같은 ID로 재개하면 다른 자리를 재지 않고 곧바로 exit 9 · SSE 재측정 대상에서도 결함 자리는 뺀다."""
+    first = plan19.order("resource")[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        lines = [f"resource:{first[1]}:{first[2]}/c1:1=defect:consistency"]
+        r, log = _camp(tmp, "resource", lines)
+        eq(r.returncode, 9, (r.stdout + r.stderr)[-600:])
+        n_run = log.count(" RUN ")
+        eq(n_run, 1)
+        r, log = _camp(tmp, "resource", lines)
+        eq((r.returncode, log.count(" RUN ")), (9, n_run), "재개 — 추가 RUN 없이 exit 9")
+        assert "기존 결함" in log, log[-600:]
+    with tempfile.TemporaryDirectory() as tmp:
+        lines = ["sse:1:sse1000:1=defect:consistency"]
+        r, log = _camp(tmp, "sse", lines)
+        eq(r.returncode, 9, (r.stdout + r.stderr)[-600:])
+        n_run = log.count(" RUN ")
+        r, log = _camp(tmp, "sse", lines)
+        eq((r.returncode, log.count(" RUN ")), (9, n_run), "SSE 재개 — 결함 자리를 다시 재지 않는다")
+        assert "attempt2" not in log, log
+
+
+@test
+def p2_hold_rows_missing_is_harness_invalid():
+    """codex 2: 고르는 사용자의 반복 ID로 m 행(선점 후보가 있었던 반복)과 h 행을 대조 — 끝난 반복의 선점 기록 누락 = 하네스 무효 hold-rows-missing ·
+    과부하 회차의 끊긴 반복(h · r 둘 다 없음)은 과부하 허용 · 해제 행(r)이 있는데 h가 없으면 과부하여도 무효."""
+    drop409 = lambda d: rows_edit(d, lambda rows: [x for x in rows if not (x.get("k") == "h" and x.get("s") == 409)])  # noqa: E731
+    drop_h0 = lambda d: rows_edit(d, lambda rows: [x for x in rows if not (x.get("k") == "h" and x.get("it") == 0)])  # noqa: E731
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", tweak=drop409))
+        eq(status, "invalid:hold-rows-missing", out.get("reasons"))
+        eq(out["pick"]["hold_rows_missing"], [2])
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=lambda d: (_slow(d), drop409(d))))
+        eq(status, "ok", out.get("reasons"))
+        assert "hold-rows-missing" in out["overload_tolerated"], out["overload_tolerated"]
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=lambda d: (_slow(d), drop_h0(d))))
+        assert "hold-rows-missing" in status, (status, out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/d"))
+        eq((status, out["pick"]["hold_rows_missing"]), ("ok", []))
+
+
+@test
+def p3_ambiguous_seats_excluded_from_stale():
+    """codex 3: 커밋 순서가 모호한 좌석(겹친 쓰기)은 화면 나이 늦음 판정에서도 빼고 제외 수를 보고(stale.ambiguous_seats)."""
+    rows = [{"k": "h", "seat": 1, "s": 201, "t0": 90, "t1": 100}, {"k": "r", "seat": 1, "s": 204, "t0": 200, "t1": 500},
+            {"k": "h", "seat": 1, "s": 201, "t0": 300, "t1": 400}, {"k": "h", "seat": 2, "s": 201, "t0": 50, "t1": 60}]
+    st = stale19.stale([{"t1": 600, "sold": [1, 2]}], stale19.write_events(rows))
+    eq((st["late_pairs"], st["touched_pairs"], st["ambiguous_seats"]), (0, 1, 1), "codex 재현 — 좌석 1(모호) 제외 · 좌석 2는 맞게 보임")
+    st = stale19.stale([{"t1": 600, "sold": []}], stale19.write_events(rows))
+    eq((st["late_pairs"], st["touched_pairs"], st["ambiguous_seats"]), (1, 1, 1), "모호 아닌 좌석은 그대로 판정")
+    eq(summarize19.write_record_check(rows, {"held": [2]})["ambiguous"], 1, "DB 대조와 같은 모호 판정")
+
+
+def _metric_server(routes):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            name = self.path.split("/actuator/metrics/", 1)[1].split("?", 1)[0]
+            code, body = routes.get(name, (200, {"measurements": [{"statistic": "COUNT", "value": 1.0}], "availableTags": []}))
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@test
+def p4_metric_fetch_failure_is_missing():
+    """codex 4: 앱 지표 스냅숏에서 등록되지 않은 카운터(404)와 조회 실패를 구별 · 부하 뒤 조회 실패는 결측 → redis_failures None · 하네스 무효 metrics-missing."""
+    d = summarize19.app_metric_delta({"seat.seatmap.redis.failures": {"COUNT": 2.0}}, {"seat.seatmap.redis.failures": None})
+    eq(summarize19.redis_failures(d), None, "부하 전에 있던 카운터가 부하 뒤 없음 = 결측(0 아님)")
+    eq(d["_missing"], ["seat.seatmap.redis.failures"])
+    d = summarize19.app_metric_delta({"seat.seatmap.redis.failures": None}, {"seat.seatmap.redis.failures": None})
+    eq((summarize19.redis_failures(d), d.get("_missing")), (0, []), "등록되지 않은 카운터(전 · 뒤 모두) = 실패 0")
+    d = summarize19.app_metric_delta({}, {"seat.seatmap.redis.failures": None, "_failed": ["seat.seatmap.redis.failures"]})
+    eq(summarize19.redis_failures(d), None)
+    srv = _metric_server({"seat.seatmap.signal.failures": (404, {}), "seat.seatmap.redis.failures": (500, {})})
+    try:
+        s = summarize19.snap(f"http://127.0.0.1:{srv.server_address[1]}")
+    finally:
+        srv.shutdown()
+    eq((s["seat.seatmap.signal.failures"], s["seat.seatmap.redis.failures"], s["_failed"]), (None, None, ["seat.seatmap.redis.failures"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        tw = lambda d: (d / "snap-after.json").write_text(json.dumps({"seat.seatmap.redis.failures": None, "_failed": ["seat.seatmap.redis.failures"]}))  # noqa: E731
+        out, status = summarize19.rep_summary(make_rep(tmp, tweak=tw))
+        eq(status, "invalid:metrics-missing", out.get("reasons"))
+        eq(out["resource"]["redis_failures"], None)
+
+
+@test
+def p5_partial_no_common_pass_needs_human():
+    """Opus 1(Q/A 36 취지): 한 회차가 모든 계단을 어겨 no-common-pass인 방식(모든 회차가 최대 계단을 어긴 것은 아님)은 조용히 빼지 않는다 —
+    통과한 회차들의 최소 c(T)의 D 추정이 고른 방식 이하이면 needs-human · 표에 표지."""
+    dr = summarize19.decide_resource
+
+    def partial(t, name, by_rep, fh=0.30):
+        t[name].update({"needed": None, "needed_by_rep": by_rep, "top_fail_reps": [i + 1 for i, v in enumerate(by_rep) if v is None], "at_max": {"false_hold": fh},
+                        **summarize19.cell_estimate("ok", None, 400.0, False, all_top_fail=False)})
+        return t
+    t = partial(table_of(rate=400.0, none_gzip=(8, 0.30)), "ttl1-bytes-gzip", [1, None, 1])
+    d = dr(t)
+    eq((d["rule"], d["best"], d["flagged_partial"]), ("needs-human", None, ["ttl1-bytes-gzip"]))
+    assert "ttl1-bytes-gzip" in d["note"], d["note"]
+    t = partial(table_of(rate=400.0, none_gzip=(2, 0.30)), "ttl1-bytes-gzip", [10, None, 4])
+    d = dr(t)
+    eq((d["rule"], d["best"]), ("least-d-cores", "none-gzip"), "통과 회차 최소 c(T) 4 × 100 > 고른 방식 200 — 표지만(판정 그대로)")
+    t = partial(table_of(rate=400.0, none_gzip=(8, 0.30)), "ttl1-bytes-gzip", [1, None, 1], fh=0.40)
+    eq(dr(t)["rule"], "least-d-cores", "헛선점 상한 밖이면 이길 수 없다")
+    t = partial(table_of(rate=400.0), "ttl1-bytes-gzip", [1, None, 1])
+    eq(dr(t)["rule"], "needs-human", "D 추정이 되는 방식이 없어도 일부 회차 통과 방식은 사람 확인")
+    with tempfile.TemporaryDirectory() as tmp:
+        for rep in (1, 2, 3):
+            for c in ((1, 10) if rep != 2 else (1, 2, 4, 8, 10)):
+                put(tmp, "ttl1-bytes-gzip", c, rep, ["ok"], passed=rep != 2)
+        r = summarize19.resource_table(tmp)["ttl1-bytes-gzip"]
+        eq((r["ct_status"], r["needed_by_rep"], r["top_fail_reps"]), ("no-common-pass", [1, None, 1], [2]))
+        eq(r["partial_pass"], {"min_c": 1, "d_est_cores": 100.0, "reps": [1, 3]})
+        line = next(x for x in summarize19.table_text({"table": {"ttl1-bytes-gzip": r}, "ladder": L5, "decision": {"rule": "incomplete", "rejected": {}}})
+                    if x.startswith("| ttl1-bytes-gzip |"))
+        assert "일부 회차 통과" in line, line
+
+
+@test
+def p6_sse_open_window_coverage():
+    """Opus 2: SSE 회차의 표본 덮개 · 호스트 감시 창 = 쓰기 창 + 연결 여는 구간과 열기 전 · 뒤 메모리 창 [t_start − SSE_MEM_WIN_S, t_opened + SSE_MEM_WIN_S](따로 판정)."""
+    win = plan19.SSE_MEM_WIN_S * 1000
+    a, b = T0 - 10000 - win, T0 - 7000 + win   # make_sse: t_start T0 − 10000 · t_opened T0 − 7000
+
+    def gap_db(d):   # 열기 구간 안 db 표본 12초 비움(쓰기 창 T0 − 1000 ~ 밖)
+        p = d / "timeline-stats.jsonl"
+        p.write_text("\n".join(x for x in p.read_text().splitlines() if not ("-db-" in x and a + 1000 <= json.loads(x)["t_ms"] <= a + 13000)) + "\n")
+
+    def gap_host(d):
+        p = d / "timeline-host.jsonl"
+        p.write_text("\n".join(x for x in p.read_text().splitlines() if not (a + 1000 <= json.loads(x)["t_ms"] <= a + 13000)) + "\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_sse(f"{tmp}/a", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=gap_db))
+        eq(status, "invalid:stats-sparse", out.get("reasons"))
+        eq(len(out["coverage"]["stats"]), 2, "쓰기 창 · 열기 창 따로")
+        out, status = summarize19.rep_summary(make_sse(f"{tmp}/b", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=gap_host))
+        eq(status, "invalid:host-sample-sparse", out.get("reasons"))
+        out, status = summarize19.rep_summary(make_sse(f"{tmp}/c", [{"c": 0}, {"c": 1}, {"c": 2}]))
+        eq(status, "ok", out.get("reasons"))
+        eq(out["coverage"]["windows"], [[T0 - 1000, T0 + 10000], [a, b]])
+
+
+@test
+def p7_host_unreadable_other_container_is_dropped():
+    """Opus 3: 측정 밖 컨테이너 CPU를 못 읽으면(CPUPerc '--') 그 컨테이너만 빼고 unreadable 수를 기록 · 이 프로젝트 컨테이너를 못 읽을 때만 표본을 버림."""
+    def dash(name):
+        def tw(d):
+            p = d / "timeline-host.jsonl"
+            xs = [json.loads(x) for x in p.read_text().splitlines()]
+            for x in xs:
+                for c in x["ctrs"]:
+                    if c["Name"] == name:
+                        c["CPUPerc"] = "--"
+            p.write_text("\n".join(json.dumps(x) for x in xs) + "\n")
+        return tw
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", tweak=dash("llm-x-1")))
+        eq(status, "ok", out.get("reasons"))
+        hw = out["host"]["windows"][0]
+        near(hw["other_cpu_mean"], 0.0)
+        eq(hw["unreadable"] > 0 and hw["unreadable"] == hw["n"], True, hw)
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=dash("seatlab-db-1")))
+        eq(status, "invalid:host-sample-sparse")
+
+
+@test
+def qa41_warmup_matches_measured_rate():
+    """Q/A 41: 예열 조회 도착률 = 그 셀의 잰 부하(T 400/s · identity 셀 150/s) · 30초 · 쓰기 5/s 그대로 · 판정 제외 구간 20초 · T 400 유지."""
+    eq((plan19.T_RATE, plan19.RES_WARM_S, plan19.WARMUP), (400, 20, {"s": 30, "w": 5}))
+    for cell, rate in (("none-gzip", 400), ("ttl1-objects", 400), ("none-identity", 150), ("event-bytes-identity", 150)):
+        w = plan19.render("resource", cell, 1, cpus=1 if not plan19.net_bound(cell) else 10)["warmup"]
+        eq(w, {"rate": rate, "s": 30.0, "w": 5}, cell)
+    eq(plan19.render("resource", "none-gzip", 1, cpus=1, over={"rate": 300})["warmup"]["rate"], 300, "스모크 --over rate면 그 부하로 예열")
+    eq(plan19.render("sse", "sse500", 1)["warmup"]["rate"], 400)
+    eq(plan19.render("tfind", "none-gzip", 1)["warmup"]["rate"], 400)
+    eq(plan19.render("resource", "none-gzip", 1, cpus=1)["warm_s"], 20.0)
+    src = (HERE / "run19.sh").read_text()
+    assert src.index("snapjit19 prewarm") < src.index("env \"${K6_RUN[@]}\" CLOCK_OFFSET_MS=0") < src.index("snapjit19 warmed") < src.index("RESET_TIMEOUT=600 reset_with_retry")
+
+
+@test
+def jit_and_warm_ratio_observed():
+    """관측(판정에 쓰지 않음): JIT 컴파일 시간 jvm.compilation.time의 구간별 증가(예열 · 시드 · 부하 — ms) · 판정 구간 첫 30초 앱 CPU ÷ 나머지(warm_ratio)."""
+    j = summarize19.jit_delta({"prewarm": {"jvm.compilation.time": {"COUNT": 1000.0}}, "warmed": {"jvm.compilation.time": {"COUNT": 9000.0}},
+                               "before": {"jvm.compilation.time": {"COUNT": 9500.0}}, "after": {"jvm.compilation.time": {"COUNT": 9800.0}}})
+    eq(j, {"warmup_ms": 8000.0, "seed_ms": 500.0, "load_ms": 300.0, "missing": []})
+    j = summarize19.jit_delta({"prewarm": None, "warmed": {"jvm.compilation.time": None}, "before": {"jvm.compilation.time": {"COUNT": 1.0}},
+                               "after": {"jvm.compilation.time": {"COUNT": 3.0}}})
+    eq(j, {"warmup_ms": None, "seed_ms": None, "load_ms": 2.0, "missing": ["prewarm", "warmed"]})
+    rows = [(t, "app", 4.0 if t < 30_000 else 2.0, 1.0) for t in range(0, 100_000, 1000)]
+    w = summarize19.warm_ratio(rows, 0, 100_000)
+    eq((w["first_s"], w["first_mean"], w["rest_mean"], w["ratio"]), (30, 4.0, 2.0, 2.0))
+    eq(summarize19.warm_ratio(rows, 0, 20_000)["ratio"], None, "나머지 구간 표본 없음 = 결측")
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(tmp))
+        eq(status, "ok", out.get("reasons"))
+        eq(out["jit"]["missing"], ["prewarm", "warmed", "before", "after"])
+        assert "warm_ratio" in out, out.keys()
+    assert "jvm.compilation.time" in summarize19.SNAP_METRICS
 
 
 def main():

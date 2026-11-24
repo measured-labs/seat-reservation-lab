@@ -78,7 +78,8 @@ T_RATE = 400                           # Q/A 34(.164 스모크 smoke19-164c: 500
 D_RATE = 40_000                        # Q/A 30 — 필요 부하 D(/s · README 전제 20만 명 ÷ 5초). 직접 재지 않는다 — D 추정 필요 코어 = c(T) × D ÷ T(선형 추정)
 W_RATE = 10                            # 고정(2026-11-24) — 고르는 사용자 도착률(/s · 모든 회차 같음)
 RES_S = 120                            # 고정(2026-11-24) — resource 회차 부하 길이(초)
-RES_WARM_S = 10                        # 고정(2026-11-24) — resource 회차 앞 몇 초는 판정 표본에서 뺀다
+RES_WARM_S = 20                        # 고정(2026-11-24 · Q/A 41 — smoke19-164e 시작 약 40초 과도: 예열 50/s × 20초가 400/s를 데우지 못함 · 10 → 20) —
+                                       #   resource 회차 앞 몇 초는 판정 표본에서 뺀다
 IDENTITY_NET_RATE = 170                # 1Gbps(125MB/s) ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인 · .164 스모크 본문 701,7xx바이트) —
                                        # T가 넘으면(T × 응답 크기 > 1Gbps) identity 셀은 '네트워크에 막힘': 최대 계단만 재고 계단을 오르지 않는다 · D 추정 · 후보 제외(Q/A 31)
 IDENTITY_BODY_MB = 0.7                 # 사유 문구용(비압축 본문 크기 — 판정은 IDENTITY_NET_RATE 하나로)
@@ -120,7 +121,9 @@ SSE_SETTLE_S = 5                       # 고정(2026-11-24) — 쓰기 끝 뒤 �
 SSE_MEM_WIN_S = 10                     # 고정(2026-11-24 · 하네스 리뷰 루프 2 L10) — 연결당 메모리의 앞 · 뒤 창(초): 열기 전 창 · 모든 연결이 첫 맵을 받은 뒤 창.
                                        #   docker stats 실제 간격(스모크 실측 최대 4.3초 — STATS_S 주석)의 2배 이상 · 창 안 앱 메모리 표본 0이면 stats-sparse.
                                        #   run19.sh는 표본기 시작 뒤 이 창만큼 지나서 연결을 열고, 첫 맵 뒤 이 창만큼 기다린 뒤 스냅숏 · 쓰기를 시작한다(창이 쓰기와 겹치지 않게)
-WARMUP = {"rate": 50, "s": 20, "w": 5}  # 고정(2026-11-24) — 예열(시드 전 · 조회 50/s · 쓰기 5/s · 20초)
+WARMUP = {"s": 30, "w": 5}              # 고정(2026-11-24 · Q/A 41 — smoke19-164e 시작 약 40초 과도: 예열 50/s × 20초가 400/s를 데우지 못함) — 예열(시드 전 · 30초 ·
+                                       #   쓰기 5/s 그대로). 조회 도착률 = 그 셀의 잰 부하(render — resource = 그 회차 부하(T 400/s · identity 셀 150/s) ·
+                                       #   sse · tfind = T) — 모든 셀 같은 규칙(M2). 시드 reset 전이라 홀드 TTL과 무관(시드가 홀드 · 캐시를 비운다)
 PC_MEM_RUN_MIN_KB = 4 * 1024 * 1024    # ADR-014 plan14 그대로
 CONSISTENCY_GRACE_S = 20               # /internal/consistency?graceSeconds — 배치 주기 × 2
 STATS_S = 1                            # docker stats 표본 주기(초 — 설계 §3 · 실제 간격은 원격 docker stats 한 번이 2~3초라 약 3.3~4.3초 — 스모크 실측)
@@ -437,7 +440,9 @@ def render(stage, cell, rep, cpus=None, over=None):
         est = n / rate + step_s + SSE_SETTLE_S + 20
     else:
         est = load_s + GRACE_S
-    warm = {"rate": WARMUP["rate"], "s": float(over.get("warmupS", WARMUP["s"])), "w": WARMUP["w"]}
+    # Q/A 41: 예열 조회 도착률 = 그 셀이 잴 부하(resource = steps[0] — 스모크 --over rate면 그 값 · sse · tfind = T)
+    warm = {"rate": int(steps[0]) if stage == "resource" and float(steps[0]).is_integer() else (steps[0] if stage == "resource" else T_RATE),
+            "s": float(over.get("warmupS", WARMUP["s"])), "w": WARMUP["w"]}
     cpus_s = f"{cpus:g}"
     res, res_local = dict(RES, APP_CPUS=cpus_s), dict(RES_LOCAL, APP_CPUS=cpus_s)
     return {

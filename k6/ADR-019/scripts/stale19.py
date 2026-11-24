@@ -11,6 +11,7 @@
       표본이 먼저 볼 수 있다 · 늦음 아님 — 하네스 리뷰 K9: 표본 뒤에 보낸 쓰기는 앞섬 근거가 아니다)
     · 아니면 늦음 = t1 − (마지막 바뀐 시각)(그 좌석이 보인 값과 다른 값으로 바뀐 뒤 줄곧 다른 값이었다).
   한 번도 바뀌지 않은 좌석을 팔림으로 보이면 '설명 안 됨'(unexplained — k6가 모르는 쓰기)으로 센다.
+  커밋 순서가 모호한 좌석(같은 좌석의 쓰기 구간이 겹쳐 마지막 커밋이 갈림 — DB 대조의 '모호'와 같은 규칙)은 늦음 판정에서 빼고 수를 ambiguous_seats로 적는다(루프 4 P3).
 - 지표: late_frac = 늦은 (표본, 좌석) ÷ touched (표본, 좌석) · late_ms p50 · p99(늦은 쌍만) · resp_late_ms p50 · p99(표본마다 가장 늦은 좌석 — 없으면 0).
 - 헛선점 = SEAT_NOT_AVAILABLE ÷ 응답 받은 선점(201 · 409 — 하네스 리뷰 루프 2 L8: 상태 0 · 5xx는 '빈자리로 본 좌석이 이미 팔렸나'에 답하지 않아 분모에서 뺀다).
   회차 전체 h 행(예열 구간 포함 · 모든 셀 같은 방식) — 판정 구간만이 아니다."""
@@ -69,8 +70,23 @@ def write_events(rows):
     return ev
 
 
+def last_writes(evs):
+    """좌석 하나의 쓰기 [(t1, 빔 여부, t0)] → 마지막으로 커밋됐을 수 있는 쓰기들의 결과(빔 여부) 집합: 같은 좌석의 다른 쓰기 중 그 응답(t1) 뒤에 보낸(t0) 것이 없는 쓰기.
+    집합 원소가 둘이면 커밋 순서가 모호하다(겹친 쓰기 — 하네스 리뷰 루프 3 codex 4 · summarize19.write_record_check와 같은 규칙)."""
+    return {avail for (t1, avail, _t0) in evs if not any(b[2] > t1 for b in evs)}
+
+
+def ambiguous_seats(events):
+    """write_events() → 커밋 순서가 모호한 좌석 집합(last_writes 원소 둘)."""
+    return {seat for seat, evs in events.items() if len(last_writes(evs)) > 1}
+
+
 def stale(samples, events):
-    """samples = [{t1, sold:[…]}] · events = write_events(). 반환 = 집계 dict(모듈 머리말)."""
+    """samples = [{t1, sold:[…]}] · events = write_events(). 반환 = 집계 dict(모듈 머리말).
+    커밋 순서가 모호한 좌석(ambiguous_seats — 겹친 쓰기)은 응답 순서가 실제 좌석 상태 순서가 아닐 수 있어 늦음 판정에서 뺀다(하네스 리뷰 루프 4 P3 ·
+    DB 대조와 같은 좌석) — 제외 좌석 수 = ambiguous_seats."""
+    amb = ambiguous_seats(events)
+    events = {s: v for s, v in events.items() if s not in amb}
     times = {s: [e[0] for e in v] for s, v in events.items()}
     late, resp_late = [], []
     touched = ahead = unexplained = n_samples = 0
@@ -99,9 +115,9 @@ def stale(samples, events):
             d = t - evs[k - 1][0]
             late.append(d)
             worst = max(worst, d)
-        unexplained += len([s for s in sold if s not in events])
+        unexplained += len([s for s in sold if s not in events and s not in amb])
         resp_late.append(worst)
-    return {"samples": n_samples, "touched_pairs": touched, "late_pairs": len(late), "ahead_pairs": ahead, "unexplained": unexplained,
+    return {"samples": n_samples, "ambiguous_seats": len(amb), "touched_pairs": touched, "late_pairs": len(late), "ahead_pairs": ahead, "unexplained": unexplained,
             "late_frac": (len(late) / touched) if touched else None, "late_ms_p50": pct(late, 50), "late_ms_p99": pct(late, 99),
             "resp_late_ms_p50": pct(resp_late, 50), "resp_late_ms_p99": pct(resp_late, 99)}
 

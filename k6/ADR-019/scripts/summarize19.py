@@ -8,7 +8,7 @@
     summarize19.py --next <resource 단계 폴더> <회차> <셀>  → 'run <c> <시도>'(다음에 잴 앱 CPU 계단 · 시도 번호) | 'done …'(그 자리 끝 — stuck:<무효로 남은 계단> ·
                                                      skipped:<통과한 계단 위라 측정 안 함> · net_bound:<네트워크에 막혀 재지 않는 계단>)
     summarize19.py --tfind <tfind 회차 폴더>       → T 후보(기준을 겨우 지키는 조회 도착률 — 정수 한 줄) · 못 정하면 exit 1
-    summarize19.py --snap <BASE_URL>               → 앱 지표 스냅숏 JSON 한 줄(seat.seatmap.* · JVM 힙 · GC · 프로세스 CPU) · 실패면 exit 1
+    summarize19.py --snap <BASE_URL> [지표 …]      → 앱 지표 스냅숏 JSON 한 줄(seat.seatmap.* · JVM 힙 · GC · 프로세스 CPU · JIT 컴파일 시간 · _failed = 조회 실패 지표) · 실패면 exit 1
 
 무효 분류(M4 · ADR-018 규칙): 환경(env — 재측정) = k6-conn-error · pc-mem-low · pc-link-down · k6-send-lag · k6-cpu-saturated · sse-conn-error · host-busy ·
 하네스(harness — 재측정) = 그 밖의 무효 사유 ·
@@ -24,7 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import plan19  # noqa: E402
-from stale19 import false_hold, load_rows, pct, stale, write_events  # noqa: E402
+from stale19 import false_hold, last_writes, load_rows, pct, stale, write_events  # noqa: E402
 
 ENV_REASONS = {"k6-conn-error", "pc-mem-low", "pc-link-down", "k6-send-lag", "k6-cpu-saturated", "sse-conn-error", "host-busy"}
 RETRY_PER_KIND = 2   # 자리마다 환경 2번 · 하네스 2번(따로) 재측정 — campaign19.sh와 같은 규칙
@@ -270,6 +270,8 @@ def host_check(lines, windows, project, judge):
     """.164 호스트 감시(Q/A 37 · 하네스 리뷰 루프 3 — 읽기만): timeline-host.jsonl 줄 {t_ms(PC), stat('/proc/stat' cpu 줄), ncpu, ctrs:[{Name, CPUPerc}](docker stats 전체)}.
     표본 = stat · 컨테이너 목록이 읽히고 이 프로젝트 앱 컨테이너(<project>-app-1)가 들어 있는 줄(docker stats가 실제로 돌았다는 근거).
     측정 밖 CPU = 이름이 '<project>-'로 시작하지 않는 컨테이너의 CPU 합(코어) — 판정 구간 평균 > HOST_OTHER_CPU_MAX = 환경 무효 host-busy.
+    CPU 값을 못 읽은 컨테이너(CPUPerc '--' 등 — 루프 4 P7): 측정 밖이면 그 컨테이너만 빼고 창마다 unreadable(못 읽은 값 수) · unreadable_samples로 기록 ·
+    이 프로젝트 컨테이너면 그 표본을 버린다(표본 결손 규칙으로).
     호스트 전체 바쁨(/proc/stat 앞 표본과의 차분 × CPU 수) · 그중 이 프로젝트 밖(호스트 − 이 프로젝트 컨테이너 — 표본기 · dockerd · OS 포함)은 기록만.
     표본 결손 = stats-sparse와 같은 규칙(판정 구간 표본 0 또는 최대 간격 > STATS_MAX_GAP_S) → host-sample-sparse(하네스).
     → ({windows:[{n, max_gap_ms, other_cpu_mean, host_busy_mean, host_minus_project_mean}], limit, project}, 사유 목록)."""
@@ -286,8 +288,10 @@ def host_check(lines, windows, project, judge):
         except ValueError:
             continue
         cpus = [(str(c.get("Name", "")), _cpu_perc(c.get("CPUPerc"))) for c in ctrs if isinstance(c, dict)]
-        if any(v is None for _, v in cpus):
-            continue
+        if any(v is None for n, v in cpus if n.startswith(pre)):
+            continue   # 이 프로젝트 컨테이너를 못 읽음 = 표본 버림(루프 4 P7)
+        unread = sum(1 for n, v in cpus if v is None)   # 측정 밖 컨테이너만 못 읽음 — 그 컨테이너만 빼고 수를 기록(표본은 쓴다)
+        cpus = [(n, v) for n, v in cpus if v is not None]
         total, idle = sum(jif[:8]), jif[3] + (jif[4] if len(jif) > 4 else 0)
         busy = None
         if prev is not None and total > prev[0]:
@@ -295,7 +299,7 @@ def host_check(lines, windows, project, judge):
         prev = (total, idle)
         other = sum(v for n, v in cpus if not n.startswith(pre))
         mine = sum(v for n, v in cpus if n.startswith(pre))
-        samples.append((x["t_ms"], other, busy, None if busy is None else busy - mine))
+        samples.append((x["t_ms"], other, busy, None if busy is None else busy - mine, unread))
     gmax = judge.get("stats_max_gap_s", plan19.STATS_MAX_GAP_S) * 1000
     lim = judge.get("host_other_cpu_max", plan19.HOST_OTHER_CPU_MAX)
     out, reasons = [], []
@@ -303,7 +307,8 @@ def host_check(lines, windows, project, judge):
         xs = [s for s in samples if a <= s[0] <= b]
         n, g = _gap([s[0] for s in xs], a, b)
         mean = lambda i: statistics.fmean(v) if (v := [s[i] for s in xs if s[i] is not None]) else None  # noqa: E731
-        w = {"n": n, "max_gap_ms": g, "other_cpu_mean": mean(1), "host_busy_mean": mean(2), "host_minus_project_mean": mean(3)}
+        w = {"n": n, "max_gap_ms": g, "other_cpu_mean": mean(1), "host_busy_mean": mean(2), "host_minus_project_mean": mean(3),
+             "unreadable": sum(s[4] for s in xs), "unreadable_samples": sum(1 for s in xs if s[4])}
         out.append(w)
         if not n or g > gmax:
             reasons.append("host-sample-sparse")
@@ -393,24 +398,43 @@ def write_record_check(rows, dump, amb_max=None):
     → {seats(쓴 좌석), ambiguous, ambiguous_frac, k6_kept, db_held, only_k6, only_db, ok(모호 아닌 좌석의 대조), ambiguous_over(모호 비율 > amb_max)}."""
     if not isinstance(dump, dict) or not isinstance(dump.get("held"), list):
         return None
-    ws = {}
-    for r in rows:
-        if (r.get("k") == "h" and r.get("s") == 201) or (r.get("k") == "r" and r.get("s") == 204):
-            t1 = r.get("t1")
-            t0 = r.get("t0", t1)
-            ws.setdefault(r["seat"], []).append((t0, t1, r["k"] == "h"))
+    ws = write_events(rows)   # 좌석 → [(t1, 빔 여부, t0)] — 마지막 쓰기 규칙은 stale19.last_writes(화면 나이의 모호 제외와 같은 규칙 · 루프 4 P3)
     kept, amb = set(), set()
     for seat, w in ws.items():
-        last = {held for (t0, t1, held) in w if not any(b[0] > t1 for b in w)}
+        last = last_writes(w)
         if len(last) > 1:
             amb.add(seat)
-        elif last == {True}:
+        elif last == {False}:
             kept.add(seat)
     held = set(dump["held"]) - amb
     frac = len(amb) / len(ws) if ws else 0.0
     return {"seats": len(ws), "ambiguous": len(amb), "ambiguous_frac": frac, "ambiguous_seats": sorted(amb)[:20],
             "k6_kept": len(kept), "db_held": len(held), "only_k6": sorted(kept - held)[:20], "only_db": sorted(held - kept)[:20], "ok": kept == held,
             "ambiguous_over": amb_max is not None and frac > amb_max}
+
+def hold_rows_missing(rows):
+    """고르는 사용자 반복 ID(it)로 선점 기록 대조(하네스 리뷰 루프 4 P2 · codex 2): 맵 응답 200 · 선점 후보(cand) > 0인 m 행의 반복은 h 행이 하나 있어야 한다
+    (map19 pick — 후보가 있으면 반드시 선점을 보내고 응답 뒤 h 행을 남긴다). cand가 없는 200 m 행도 대조 대상(기록 형식 이상을 조용히 넘기지 않는다).
+    → (h 행이 없는 반복 ID 목록, 그중 해제 행 r이 있어 반복이 끝났음이 확인된 ID 목록)."""
+    h_its = {r.get("it") for r in rows if r.get("k") == "h"}
+    r_its = {r.get("it") for r in rows if r.get("k") == "r"}
+    want = sorted({r.get("it") for r in rows if r.get("k") == "m" and r.get("s") == 200 and not (_num(r.get("cand")) and r["cand"] == 0)},
+                  key=lambda x: (x is None, x if isinstance(x, (int, float)) else 0))
+    miss = [it for it in want if it is None or it not in h_its]
+    proven = sorted(it for it in r_its - h_its if isinstance(it, (int, float)))
+    return sorted(set(miss) | set(proven), key=lambda x: (x is None, x if isinstance(x, (int, float)) else 0)), proven
+
+
+def sse_windows(win, sse_win, judge):
+    """SSE 회차의 표본 덮개 · 호스트 감시 창(하네스 리뷰 루프 4 P6): 쓰기 창(k6-window) + 연결 여는 구간과 열기 전 · 뒤 메모리 창
+    [t_start_ms − SSE_MEM_WIN_S, t_opened_ms + SSE_MEM_WIN_S](sse-window.json — PC ms · 따로 판정). sse-window가 없으면 쓰기 창만(sse-missing이 따로 무효)."""
+    out = [(win["t0_ms"], win["t1_ms"])]
+    sw = sse_win if isinstance(sse_win, dict) else {}
+    if _num(sw.get("t_start_ms")) and _num(sw.get("t_opened_ms")):
+        wms = judge.get("sse_mem_win_s", plan19.SSE_MEM_WIN_S) * 1000
+        out.append((sw["t_start_ms"] - wms, sw["t_opened_ms"] + wms))
+    return out
+
 
 def rep_summary(d):
     d = Path(d)
@@ -437,6 +461,8 @@ def rep_summary(d):
     picks = sum(1 for r in rows if r.get("k") == "m")
     pick_drop = _mv(summary, "dropped_iterations{scenario:pick}", "count") or 0
     out["pick"] = {"planned": plan["planned"]["pick"], "rows": picks, "dropped": pick_drop}
+    hold_miss, hold_miss_hard = hold_rows_missing(rows)
+    out["pick"].update({"hold_rows_missing": hold_miss[:20], "hold_rows_missing_n": len(hold_miss), "hold_rows_missing_proven": hold_miss_hard[:20]})
     steps = k6_steps(summary, plan, rows) if summary is not None else []
     verdict = ladder_verdict(steps, judge) if steps else None
     # 과부하(기준을 어긴 계단이 있음 — resource · tfind): k6 gracefulStop이 끝나지 않은 반복을 끊어 '보낸 + 보내지 못한 = 계획'과 쓰기 기록 대조가 맞지 않는다.
@@ -451,6 +477,10 @@ def rep_summary(d):
         soft("quiet-timeout-load", ff is not None)
     if summary is not None and plan["planned"]["pick"] and abs(picks + pick_drop - plan["planned"]["pick"]) > 1:
         soft("request-count-mismatch", ff is not None)
+    if hold_miss_hard:
+        reasons.append("hold-rows-missing")   # 해제 행(r)이 있는데 선점 행(h)이 없음 = 끝난 반복의 기록 누락(과부하와 무관 — 루프 4 P2)
+    elif hold_miss:
+        soft("hold-rows-missing", ff is not None)   # 선점 후보가 있었던 반복의 h 행 없음 — 과부하 회차는 gracefulStop이 끊은 반복일 수 있다(결과)
     for s in steps:
         if abs(s["iterations"] + s["dropped"] - s["planned"]) > 1 or s["n"] != s["iterations"]:
             soft("request-count-mismatch", ff is not None and s["step"] >= ff)
@@ -477,14 +507,18 @@ def rep_summary(d):
         out["resources_by_step"] = [window_stats(srows, a, b) for a, b in jwin]
         if not srows:
             reasons.append("stats-missing")
-        out["coverage"], cov_r = coverage(srows, client, jwin if stage != "sse" else [(win["t0_ms"], win["t1_ms"])], (win["t0_ms"], win["t1_ms"]), judge)
+        cwin = jwin if stage != "sse" else sse_windows(win, _read(d / "sse-window.json"), judge)
+        out["coverage"], cov_r = coverage(srows, client, cwin, (win["t0_ms"], win["t1_ms"]), judge)
+        out["coverage"]["windows"] = [list(w) for w in cwin]
         reasons += cov_r
+        if stage != "sse" and jwin:
+            out["warm_ratio"] = warm_ratio(srows, *jwin[0])   # 관측(Q/A 41 — 판정에 쓰지 않음): 첫 판정 구간(resource = 부하 하나)
         hl = _jsonl(d / "timeline-host.jsonl")
         if not (d / "timeline-host.jsonl").exists():
             reasons.append("host-stats-missing")
         else:
             proj = (_read(d / "meta.json") or {}).get("project") or ("seatlab19local" if plan.get("local") else "seatlab")
-            out["host"], host_r = host_check(hl, jwin if stage != "sse" else [(win["t0_ms"], win["t1_ms"])], proj, judge)
+            out["host"], host_r = host_check(hl, cwin, proj, judge)
             reasons += host_r
         out["send"], send_r = send_check(stage, rows, out["steps"], plan, judge, client, (win["t0_ms"], win["t1_ms"]), win.get("pc_cpus"), pick_drop)
         reasons += send_r
@@ -542,6 +576,11 @@ def rep_summary(d):
     elif unread:
         reasons.append("consistency-unreadable")   # 필수 위반 키 누락 · null · 형식 오류(codex 3) — '모든 위반 0'을 확인하지 못함
     out["app_metrics"] = app_metric_delta(_read(d / "snap-before.json"), _read(d / "snap-after.json"))
+    if out["app_metrics"] is not None and out["app_metrics"]["_missing"]:
+        reasons.append("metrics-missing")   # 판정 · 보고에 쓰는 앱 지표 조회 실패(루프 4 P4) — 0으로 두지 않는다
+    # 관측(판정에 쓰지 않음 — Q/A 41 JVM 예열 기초 자료): JIT 컴파일 시간 구간별 증가 · 판정 구간 첫 30초 앱 CPU ÷ 나머지
+    out["jit"] = jit_delta({k: _read(d / f) for k, f in (("prewarm", "snap-jit-prewarm.json"), ("warmed", "snap-jit-warmed.json"),
+                                                         ("before", "snap-before.json"), ("after", "snap-after.json"))})
     # 단계별
     if stage == "resource":
         samples = [r for r in rows if r.get("k") == "v"]
@@ -581,8 +620,9 @@ def rep_summary(d):
 
 
 def redis_failures(app_metrics):
-    """앱 지표 seat.seatmap.redis.failures의 회차 증가(op 합). 스냅숏이 없으면 None · 카운터가 등록되지 않았으면(실패 0) 0."""
-    if app_metrics is None:
+    """앱 지표 seat.seatmap.redis.failures의 회차 증가(op 합). 스냅숏이 없거나 그 지표가 결측(조회 실패 — 루프 4 P4)이면 None ·
+    카운터가 등록되지 않았으면(부하 전 · 뒤 모두 404 — 실패 0) 0."""
+    if app_metrics is None or "seat.seatmap.redis.failures" in (app_metrics.get("_missing") or []):
         return None
     return (app_metrics.get("seat.seatmap.redis.failures") or {}).get("COUNT", 0)
 
@@ -716,16 +756,25 @@ def sse_hold(conns, ready, win, off):
     return out, reasons
 
 
+DELTA_METRICS = ("seat.seatmap.requests", "seat.seatmap.redis.failures", "seat.seatmap.signal.failures", "jvm.gc.pause")   # 판정 · 보고에 쓰는 증가량
+
+
 def app_metric_delta(before, after):
-    """앱 지표 스냅숏 차(after − before) — 좌석 맵 요청 수(mode · source 태그) · Redis 실패(op) · 푸시 신호 실패 · GC 멈춤 수 · 시간."""
+    """앱 지표 스냅숏 차(after − before) — 좌석 맵 요청 수(mode · source 태그) · Redis 실패(op) · 푸시 신호 실패 · GC 멈춤 수 · 시간.
+    결측(하네스 리뷰 루프 4 P4 · codex 4) = 스냅숏의 _failed(조회 실패 — 404 '등록되지 않음'이 아닌 오류)에 든 DELTA_METRICS 지표 · 부하 전에 값이 있었는데
+    부하 뒤 값이 없는 지표(카운터는 등록 해제되지 않는다) → _missing 목록(그 지표는 증가량을 내지 않는다 · rep_summary가 metrics-missing으로)."""
     if not isinstance(before, dict) or not isinstance(after, dict):
         return None
+    failed = set(before.get("_failed") or []) | set(after.get("_failed") or [])
+    missing = {k for k in failed if k.startswith(DELTA_METRICS)}
+    missing |= {k for k, v in before.items() if k.startswith(DELTA_METRICS) and isinstance(v, dict) and not isinstance(after.get(k), dict)}
     out = {}
     for k, v in after.items():
-        if not isinstance(v, dict) or not k.startswith(("seat.seatmap.requests", "seat.seatmap.redis.failures", "seat.seatmap.signal.failures", "jvm.gc.pause")):
+        if not isinstance(v, dict) or not k.startswith(DELTA_METRICS) or k in missing:
             continue
         b = before.get(k) if isinstance(before.get(k), dict) else {}
         out[k] = {s: round(x - (b.get(s) or 0), 6) for s, x in v.items() if s in ("COUNT", "TOTAL_TIME")}
+    out["_missing"] = sorted(missing)
     return out
 
 # ---- 캠페인 -----------------------------------------------------------------------------------------------------------------------
@@ -1000,8 +1049,24 @@ def resource_table(root, reps=None, ladder=None):
             row["verdict"] = f"최대 계단 실패(모든 회차 rep {top_fail}) — 이 서버로 T를 못 버팀 · D 추정 불가 · 후보 제외"
         elif row["ct_status"] == "no-common-pass":
             row["verdict"] = f"3회 모두 통과한 계단 없음(회차별 {needed_by_rep}) — D 추정 불가"
+            row["partial_pass"] = partial_pass(row)   # 루프 4 P5(Q/A 36 취지) — 통과한 회차들의 최소 c(T) · 그 D 추정(판정이 사람 확인으로 갈지 decide_resource가 본다)
+            if row["partial_pass"]:
+                row["partial_flag"] = (f"일부 회차 통과(rep {row['partial_pass']['reps']} — 최소 c(T) {row['partial_pass']['min_c']:g} · "
+                                       f"D 추정 {row['partial_pass']['d_est_cores']:g}(추정)) — 고른 방식 이하면 사람 확인")
         table[cell] = row
     return table
+
+
+def partial_pass(row):
+    """no-common-pass 방식(모든 회차가 최대 계단을 어긴 것은 아님 — 한 회차 이상이 어느 계단으로도 못 지킴)의 '통과한 회차들'의 최소 c(T) ·
+    그 D 추정 필요 코어(c × D ÷ T — 선형 추정) · 통과 회차 목록(하네스 리뷰 루프 4 P5). 통과 회차가 없으면 None."""
+    by = row.get("needed_by_rep") or []
+    reps = [i + 1 for i, v in enumerate(by) if v is not None]
+    if not reps:
+        return None
+    c = min(v for v in by if v is not None)
+    t = row.get("rate") if row.get("rate") is not None else plan19.T_RATE
+    return {"min_c": c, "d_est_cores": c * plan19.D_RATE / t if t else None, "reps": reps}
 
 
 def _rank(name):
@@ -1030,6 +1095,8 @@ def decide_resource(table):
     · 자원 배수(multiple) = 캐시 없음의 D 추정 필요 코어 ÷ 고른 방식의 그것(캐시 없음이 D 추정 불가면 '캐시 없음 불가').
     · 헛선점 값이 없거나 결측 회차가 있으면(기준 none 포함) 그 방식은 '판정 불가'(undecided) — 그런 방식이 후보 최소 이하의 D 추정 코어면 결론을 내지 않는다(codex 2).
     · 고른 방식에 '최대 계단 어김 — 단조 아님' 표지가 있으면 best = None · flagged_best · rule needs-human(Q/A 36).
+    · 일부 회차만 통과한 방식(no-common-pass — 후보 제외)의 통과 회차 최소 c(T) D 추정이 후보 최소 이하(후보가 없으면 언제나)이고 헛선점이 상한 밖이 아니면
+      best = None · flagged_partial · rule needs-human(하네스 리뷰 루프 4 P5 — 조용히 빼지 않는다).
     rule: incomplete · least-d-cores · needs-human(사람 확인) · undecidable(헛선점 결측으로 판정 불가) · no-candidate(헛선점 상한을 실제로 모두 넘음) ·
     impossible(D 추정이 되는 방식 없음)."""
     names = [c["name"] for c in plan19.CELLS]
@@ -1043,17 +1110,33 @@ def decide_resource(table):
             out["rule"] = "incomplete"
             return out
         out["provisional"] = True   # 후보 아닌 셀만 stuck — 판정은 잠정 · 캠페인은 미완
-    est = []
+    est, partial = [], []
     for n in names:
         if table[n].get("network_bound"):
             out["rejected"][n] = "network-bound(네트워크에 막힘 — 최대 계단만 잼)"
         elif table[n].get("ct_status") == "no-common-pass":
             out["rejected"][n] = "no-common-pass(3회 모두 통과한 계단 없음 — D 추정 불가)"
+            pp = table[n].get("partial_pass") or partial_pass(table[n])
+            fh, rfh = (table[n].get("at_max") or {}).get("false_hold"), ((table.get("none-" + plan19.CELL[n]["transfer"]) or {}).get("at_max") or {}).get("false_hold")
+            over = fh is not None and rfh is not None and (fh - rfh) * 100 > plan19.DECIDE_FALSE_HOLD_PP + 1e-9   # 헛선점 상한 밖이면 이길 수 없다
+            if pp and pp.get("d_est_cores") is not None and not over:
+                partial.append((n, pp["d_est_cores"]))
         elif table[n].get("d_est_cores") is None:
             out["rejected"][n] = "max-step-fail(최대 계단 실패 — D 추정 불가)"
         else:
             est.append(n)
+    def needs_human_partial(ref_cores):
+        """일부 회차만 통과한 방식(no-common-pass)의 통과 회차 최소 c(T) D 추정이 기준(고른 방식 · 후보 최소 — 없으면 무한대) 이하 → 사람 확인(루프 4 P5)."""
+        hit = sorted(n for n, dc in partial if ref_cores is None or dc <= ref_cores * (1 + 1e-9))
+        if not hit:
+            return False
+        out.update({"rule": "needs-human", "flagged_partial": hit, "best": None,
+                    "note": f"일부 회차만 통과한 방식 {hit}의 통과 회차 최소 c(T) D 추정이 "
+                            + (f"고른 방식 · 후보 최소({ref_cores:g}) 이하" if ref_cores is not None else "후보가 없는 판정에서 남음") + " — 사람 확인(Q/A 36 취지)"})
+        return True
     if not est:
+        if needs_human_partial(None):
+            return out
         out.update({"rule": "impossible", "note": "D 추정이 되는 방식 없음 — 모든 방식이 최대 계단 실패 또는 네트워크에 막힘"})
         return out
     undecided = []
@@ -1072,6 +1155,8 @@ def decide_resource(table):
             out["candidates"].append(n)
     out["undecided"] = undecided
     if not out["candidates"]:
+        if needs_human_partial(None):
+            return out
         if undecided:
             out.update({"rule": "undecidable", "note": f"헛선점 값 결측으로 상한 통과 여부를 판정할 수 없는 방식 {undecided} — 나머지는 상한을 넘음"})
         else:
@@ -1091,6 +1176,8 @@ def decide_resource(table):
     out["best"] = out["simplest"][0] if len(out["simplest"]) == 1 else None
     out["multiples"] = {n: _multiple(table, n) for n in out["simplest"]}
     out["multiple"] = out["multiples"][out["best"]] if out["best"] else None
+    if needs_human_partial(low):
+        return out
     if out["best"] and table[out["best"]].get("max_step_flag"):
         # Q/A 36: 고른 방식이 일부 회차에서 최대 계단을 어김(단조 아님) — 판정을 사람 확인으로
         out.update({"rule": "needs-human", "flagged_best": out["best"], "best": None,
@@ -1117,7 +1204,7 @@ def table_text(out):
             continue
         m = r.get("at_max") or {}
         fh = m.get("false_hold")
-        note = " · ".join(x for x in (r.get("verdict"), r.get("rate_note"), r.get("max_step_flag"),
+        note = " · ".join(x for x in (r.get("verdict"), r.get("rate_note"), r.get("max_step_flag"), r.get("partial_flag"),
                                       f"단조 아님 rep {r['nonmonotonic_reps']}" if r.get("nonmonotonic_reps") and not r.get("max_step_flag") else None) if x)
         byrep = ",".join(f"{x:g}" if x is not None else ("실패" if dn else "미완")
                          for x, dn in zip(r.get("needed_by_rep", []), r.get("rep_done") or [True] * len(r.get("needed_by_rep", []))))
@@ -1129,6 +1216,7 @@ def table_text(out):
                      f"{vp} · {'-' if fh is None else f'{fh * 100:.1f}%'} · {_f(m.get('app_cpu'), 2)} · {_f(m.get('db_cpu'), 2)} | {note} |")
     lines.append(f"# 판정(Q/A 31): rule = {d['rule']} · best = {d.get('best')}"
                  + (f" · 사람 확인(Q/A 36 — 고른 방식 {d['flagged_best']}: 최대 계단 어김 — 단조 아님)" if d.get("flagged_best") else "")
+                 + (f" · 사람 확인(일부 회차 통과 방식 {d['flagged_partial']})" if d.get("flagged_partial") else "")
                  + (f" · 잠정(캠페인 미완 — 후보 아닌 셀 무효로 남음 {d.get('not_ok', [])})" if d.get("provisional") else ""))
     if d["rule"] == "incomplete":
         lines.append(f"  판정하지 않음 — 빠진 방식 {len(d.get('missing', []))}개 · 계단 미완 · 무효 {d.get('not_ok', [])}")
@@ -1190,29 +1278,71 @@ def tfind_limit(rep_dir):
 
 # ---- 앱 지표 스냅숏 ---------------------------------------------------------------------------------------------------------------
 SNAP_METRICS = ["seat.seatmap.requests", "seat.seatmap.age", "seat.seatmap.redis.failures", "seat.seatmap.push.connections",
-                "seat.seatmap.signal.failures", "jvm.memory.used", "jvm.gc.pause", "process.cpu.usage", "jvm.threads.live"]
+                "seat.seatmap.signal.failures", "jvm.memory.used", "jvm.gc.pause", "process.cpu.usage", "jvm.threads.live", "jvm.compilation.time"]
 
 
-def snap(base):
+def snap(base, names=None):
+    """앱 지표 스냅숏. 지표마다 {statistic: value} · 태그 값마다 '<이름>{<태그>:<값>}'. 등록되지 않은 지표(actuator 404 — 쓰기 전 카운터 등) = None ·
+    그 밖 조회 실패(시간 초과 · 5xx · 깨진 응답 — 하네스 리뷰 루프 4 P4) = None + _failed 목록(태그 조회 실패는 '<이름>{<태그>:<값>}')."""
+    import urllib.error
+
     def get(path):
         with urllib.request.urlopen(f"{base}/actuator/metrics/{path}", timeout=10) as r:
             return json.loads(r.read())
-    out = {}
-    for name in SNAP_METRICS:
+    out, failed = {}, []
+    for name in names or SNAP_METRICS:
         try:
             m = get(name)
-        except Exception:   # noqa: BLE001 — 아직 등록되지 않은 지표(쓰기 전 카운터 등)는 빈 값
+        except urllib.error.HTTPError as e:
             out[name] = None
+            if e.code != 404:
+                failed.append(name)
+            continue
+        except Exception:   # noqa: BLE001 — 시간 초과 · 연결 실패 · 깨진 응답 = 조회 실패(등록되지 않음과 다르다)
+            out[name] = None
+            failed.append(name)
             continue
         out[name] = {x["statistic"]: x["value"] for x in m.get("measurements", [])}
         for tag in m.get("availableTags", []):
             for v in tag.get("values", []):
+                key = f"{name}{{{tag['tag']}:{v}}}"
                 try:
                     mm = get(f"{name}?tag={tag['tag']}:{v}")
-                    out[f"{name}{{{tag['tag']}:{v}}}"] = {x["statistic"]: x["value"] for x in mm.get("measurements", [])}
+                    out[key] = {x["statistic"]: x["value"] for x in mm.get("measurements", [])}
                 except Exception:   # noqa: BLE001
-                    pass
+                    out[key] = None
+                    failed.append(key)
+    out["_failed"] = failed
     return out
+
+
+JIT_METRIC = "jvm.compilation.time"   # Micrometer JvmCompilationMetrics(FunctionCounter · ms) — 없으면 결측 표시만(관측 · 무효 아님)
+
+
+def jit_delta(snaps):
+    """관측(Q/A 41 — 판정에 쓰지 않음): snaps = {prewarm(예열 전), warmed(예열 뒤 · 시드 전), before(부하 전), after(부하 뒤)} 스냅숏 →
+    구간별 JIT 컴파일 시간 증가(ms — warmup = prewarm→warmed · seed = warmed→before · load = before→after) · 값을 못 읽은 스냅숏 = missing."""
+    val, missing = {}, []
+    for k in ("prewarm", "warmed", "before", "after"):
+        v = ((snaps.get(k) or {}).get(JIT_METRIC) or {}).get("COUNT") if isinstance(snaps.get(k), dict) else None
+        val[k] = v if _num(v) else None
+        if val[k] is None:
+            missing.append(k)
+    d = lambda a, b: round(val[b] - val[a], 3) if val[a] is not None and val[b] is not None else None  # noqa: E731
+    return {"warmup_ms": d("prewarm", "warmed"), "seed_ms": d("warmed", "before"), "load_ms": d("before", "after"), "missing": missing}
+
+
+WARM_RATIO_FIRST_S = 30   # 관측(Q/A 41) — 판정 구간 첫 30초
+
+
+def warm_ratio(srows, a, b, first_s=WARM_RATIO_FIRST_S):
+    """관측(Q/A 41 — 판정에 쓰지 않음): 판정 구간 [a, b]의 앱 CPU 평균 — 첫 first_s초 ÷ 나머지(예열 부족이면 첫 구간이 높다). 한쪽 표본이 없으면 ratio None."""
+    m = a + first_s * 1000
+    f = [r[2] for r in srows if r[1] == "app" and r[2] is not None and a <= r[0] < m]
+    rest = [r[2] for r in srows if r[1] == "app" and r[2] is not None and m <= r[0] <= b]
+    fm, rm = (statistics.fmean(f) if f else None), (statistics.fmean(rest) if rest else None)
+    return {"first_s": first_s, "first_mean": fm, "rest_mean": rm, "n_first": len(f), "n_rest": len(rest),
+            "ratio": fm / rm if fm is not None and rm else None}
 
 
 
@@ -1249,9 +1379,9 @@ def main(argv):
             return 1
         print(f"{lim:g}")
         return 0
-    if a[:1] == ["--snap"] and len(a) == 2:
+    if a[:1] == ["--snap"] and len(a) >= 2:   # --snap <BASE_URL> [지표 …](지표를 주면 그것만 — run19 JIT 관측 스냅숏)
         try:
-            print(json.dumps(snap(a[1])))
+            print(json.dumps(snap(a[1], a[2:] or None)))
             return 0
         except Exception as e:   # noqa: BLE001
             print(f"snap 실패: {e}", file=sys.stderr)
