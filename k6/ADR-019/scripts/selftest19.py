@@ -232,8 +232,8 @@ def budget():
     b = plan19.budget()
     eq(b["problems"], [])
     r = b["stages"]["resource"]
-    # T 500 > 170 → identity 6방식(none-identity + bytes-identity 5) × 3회 = 18자리는 최대 계단 1회 · 나머지 33자리는 2(첫 계단 통과 + 최대) ~ 5(계단 전부)
-    eq((plan19.T_RATE, plan19.D_RATE), (500, 40_000), "Q/A 30")
+    # T 400 > 170 → identity 6방식(none-identity + bytes-identity 5) × 3회 = 18자리는 최대 계단 1회 · 나머지 33자리는 2(첫 계단 통과 + 최대) ~ 5(계단 전부)
+    eq((plan19.T_RATE, plan19.D_RATE), (400, 40_000), "Q/A 30 · 34")
     eq((r["slots"], r["net_bound_slots"], r["runs_min"], r["runs_max"]), (51, 18, 18 + 33 * 2, 18 + 33 * 5))   # 84 · 183
     eq(r["net_bound_cells"], ["none-identity", "ttl1-bytes-identity", "ttl5-bytes-identity", "redis1-bytes-identity", "redis5-bytes-identity", "event-bytes-identity"])
     one = plan19.render("resource", "none-gzip", 1, cpus=1)["est_s"]
@@ -243,7 +243,7 @@ def budget():
     eq(plan19.CPU_MAX_ALLOWED, 10, ".164 16스레드 − DB 4 − Redis 1 − 여유 1")
     for name, val, want in (("CPU_STEPS", [1, 2, 4, 8, 12], "최대 계단 12 > 허용 10"), ("CPU_STEPS", [2, 1, 10], "오름차순"),
                             ("RES_S", 270, "자원 계단 부하"), ("TFIND_STEPS", [10, 20, 30, 40, 50, 60, 70, 80, 90], "T 찾기 부하"), ("T_RATE", 0, "양수"),
-                            ("D_RATE", 400, "필요 부하 D")):
+                            ("D_RATE", 300, "필요 부하 D")):
         old = getattr(plan19, name)
         try:
             setattr(plan19, name, val)
@@ -262,7 +262,7 @@ def net_bound_cells():
     eq(plan19.ladder_of("none-identity"), [10])
     eq(plan19.ladder_of("none-gzip"), [1, 2, 4, 8, 10])
     eq(plan19.ladder_of("none-identity", [2, 6]), [6])
-    assert "350MB/s" in plan19.net_bound_reason() and "1Gbps" in plan19.net_bound_reason(), plan19.net_bound_reason()
+    assert "280MB/s" in plan19.net_bound_reason() and "1Gbps" in plan19.net_bound_reason(), plan19.net_bound_reason()
     old = plan19.T_RATE
     try:
         plan19.T_RATE = 150                                     # T가 한도 안이면 identity 셀도 계단을 오른다
@@ -723,7 +723,7 @@ def resource_table_climbs():
         eq((n["at_max"]["measured"], n["at_max"]["pass"], n["at_max"]["view_p99"], n["at_max"]["view_p99_range"]), (3, 3, 100.0, [100.0, 300.0]))
         eq(n["rate"], 100.0)
         eq((n["c_t"], n["d_est_cores"], n["ct_status"], n["network_bound"]), (10, 4000.0, "ok", False))   # 10 × 40000 ÷ 100(잰 부하)
-        assert "100/s ≠ 계획 T 500/s" in n["rate_note"], n["rate_note"]
+        assert "100/s ≠ 계획 T 400/s" in n["rate_note"], n["rate_note"]
         assert n["est_note"].startswith("추정"), n["est_note"]
         o = t["ttl1-objects"]
         eq((o["state"], o["nonmonotonic_reps"], o["needed_by_rep"]), ("incomplete", [1], [1, None, None]))
@@ -740,7 +740,7 @@ def resource_table_climbs():
 def cell_estimate_rules():
     ce = summarize19.cell_estimate
     eq((ce("ok", 4, 500.0, False)["c_t"], ce("ok", 4, 500.0, False)["d_est_cores"]), (4, 320.0))      # 4 × 40000 ÷ 500
-    eq(ce("ok", 10, None, False)["d_est_cores"], 800.0, "잰 부하 없음 → 계획 T")
+    eq(ce("ok", 10, None, False)["d_est_cores"], 1000.0, "잰 부하 없음 → 계획 T(10 × 40000 ÷ 400)")
     eq((ce("ok", None, 500.0, False)["c_t"], ce("ok", None, 500.0, False)["d_est_cores"], ce("ok", None, 500.0, False)["ct_status_text"]),
        (None, None, "최대 계단 실패 — D 추정 불가"))
     eq((ce("incomplete", None, 50.0, False)["ct_status_text"], ce("stuck", 4, 500.0, False)["d_est_cores"]), ("계단 미완", None))
@@ -836,9 +836,9 @@ def campaign_resource_and_tfind_cli():
         out = summarize19.campaign(root)
         t = out["table"]
         eq((out["decision"]["rule"], out["decision"]["best"], out["decision"]["d_est_cores"], out["decision"]["multiple"]["value"]),
-           ("least-d-cores", "none-gzip", 80.0, 1.0))                                                    # 1 × 40000 ÷ 500(rate 없음 → 계획 T)
+           ("least-d-cores", "none-gzip", 100.0, 1.0))                                                   # 1 × 40000 ÷ 400(rate 없음 → 계획 T)
         eq(t["none-gzip"]["per_c"]["4"]["skipped_reps"], [1, 2, 3])
-        eq((t["ttl1-objects"]["needed"], t["ttl1-objects"]["c_t"], t["ttl1-objects"]["d_est_cores"]), (10, 10, 800.0))
+        eq((t["ttl1-objects"]["needed"], t["ttl1-objects"]["c_t"], t["ttl1-objects"]["d_est_cores"]), (10, 10, 1000.0))   # 10 × 40000 ÷ 400(rate 없음 → 계획 T)
         ni = t["none-identity"]
         eq((ni["state"], ni["needed"], ni["c_t"], ni["d_est_cores"], ni["network_bound"], ni["per_c"]["1"]["measured"], ni["per_c"]["1"]["note"]),
            ("ok", 10, None, None, True, 0, summarize19.NET_NOTE), "c1 결과 폴더가 있어도 네트워크에 막힌 셀은 최대 계단만 본다")
@@ -846,7 +846,7 @@ def campaign_resource_and_tfind_cli():
         eq(summarize19.next_action(root, 1, "none-identity"), "done net_bound:1,2,4,8")
         eq(json.loads((root / "campaign19.json").read_text())["decision"]["best"], "none-gzip")
         txt = "\n".join(summarize19.table_text(out))
-        for want in ("| none-identity | ok | 10,10,10 | 네트워크에 막힘 | - |", "| none-gzip | ok | 1,1,1 | 1 | 80(추정) |", "자원 배수 none-gzip: 1.00배", "D 40000/s"):
+        for want in ("| none-identity | ok | 10,10,10 | 네트워크에 막힘 | - |", "| none-gzip | ok | 1,1,1 | 1 | 100(추정) |", "자원 배수 none-gzip: 1.00배", "D 40000/s"):
             assert want in txt, (want, txt)
         r = subprocess.run([sys.executable, str(HERE / "summarize19.py"), "--campaign", str(root)], capture_output=True, text=True)
         eq(r.returncode, 0, r.stderr)
@@ -1180,7 +1180,7 @@ def qa32_identity_measured_below_wire():
             put(tmp, "none-identity", 10, r, ["ok"], passed=True, rate=150.0, false_hold=0.3)
         row = summarize19.resource_table(tmp)["none-identity"]
         eq((row["ct_status"], row["d_est_cores"], row["rate"]), ("net-bound", None, 150.0))
-        assert "잰 부하 150/s" in row["rate_note"] and "T 500/s에서는 네트워크에 막힘(계산" in row["rate_note"], row["rate_note"]
+        assert "잰 부하 150/s" in row["rate_note"] and "T 400/s에서는 네트워크에 막힘(계산" in row["rate_note"], row["rate_note"]
         assert "150/s" in row["verdict"], row["verdict"]
 
 
@@ -1222,7 +1222,7 @@ def k14_campaign_simulate_end_to_end():
         eq(len([x for x in log.splitlines() if " RUN " in x]), 94)
         c = json.loads((root / "campaign19.json").read_text())
         t, d = c["table"], c["decision"]
-        eq((t["none-gzip"]["needed_by_rep"], t["none-gzip"]["c_t"], t["none-gzip"]["d_est_cores"]), ([4, 4, 4], 4, 320.0))
+        eq((t["none-gzip"]["needed_by_rep"], t["none-gzip"]["c_t"], t["none-gzip"]["d_est_cores"]), ([4, 4, 4], 4, 400.0))   # 4 × 40000 ÷ 400
         eq((t["ttl1-bytes-gzip"]["ct_status"], t["ttl1-bytes-gzip"]["nonmonotonic_reps"], t["ttl1-bytes-gzip"]["d_est_cores"]), ("max-fail", [3], None))
         eq((t["event-objects"]["state"], t["event-objects"]["per_c"]["1"]["stuck_reps"]), ("stuck", [1]))
         eq((t["redis1-objects"]["needed_by_rep"], t["redis1-objects"]["c_t"]), ([1, 1, 1], 1))

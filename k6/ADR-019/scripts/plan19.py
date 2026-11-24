@@ -48,7 +48,7 @@ SSE_BASE = "event-bytes-gzip"          # SSE 셀 = event + bytes-gzip 하나(설
 STAGES = ("resource", "sse", "tfind")  # resource = 자원 계단(주 결과) · sse = SSE 연결 계단 · tfind = T 찾기(dry-run 도구 — 캠페인 단계 아님 · --smoke만)
 CAMPAIGN_STAGES = ("resource", "sse")
 REPS = 3
-TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T)
+TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T 500 · 120초 스모크에서 500 못 버팀 → Q/A 34의 T 400)
 
 # ---- 공통 조건(M2 — 모든 셀 같다 · 셀 사이에 다른 것은 방식과 앱 CPU 수뿐) ---------------------------------------------------------------
 SCHEDULE = 1
@@ -74,7 +74,7 @@ CPU_STEPS = [1, 2, 4, 8, 10]           # 고정(2026-11-24). 앱 CPU 계단(코�
 HOST_THREADS = 16                      # .164 하드웨어 스레드(명세 Q/A 24)
 HOST_RESERVE = 1                       # 앱 · DB · Redis 밖에 남기는 몫(도커 · OS · 표본기)
 CPU_MAX_ALLOWED = HOST_THREADS - int(RES["DB_CPUS"]) - int(RES["REDIS_CPUS"]) - HOST_RESERVE   # = 10 — DB 4코어 · Redis와 나눠 쓰는 한도
-T_RATE = 500                           # Q/A 30 — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
+T_RATE = 400                           # Q/A 34(500 → 400 — .164 스모크 smoke19-164c: 500/s × 120초에서 캐시 없음 10코어도 못 버팀) · Q/A 30 — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
 D_RATE = 40_000                        # Q/A 30 — 필요 부하 D(/s · README 전제 20만 명 ÷ 5초). 직접 재지 않는다 — D 추정 필요 코어 = c(T) × D ÷ T(선형 추정)
 W_RATE = 10                            # 고정(2026-11-24) — 고르는 사용자 도착률(/s · 모든 회차 같음)
 RES_S = 120                            # 고정(2026-11-24) — resource 회차 부하 길이(초)
