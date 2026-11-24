@@ -113,6 +113,8 @@ async def one(conn, host, port, path, now, stop):
         pass
     except (OSError, ValueError, asyncio.IncompleteReadError) as e:
         conn.err = f"{type(e).__name__}: {e}"[:200]
+    except Exception as e:   # noqa: BLE001 — 파싱 · 형식 예외(change 원소 키 누락 KeyError · TypeError 등)도 연결 기록에 남긴다(하네스 리뷰 루프 3 codex 5 → sse-client-error)
+        conn.err = f"{type(e).__name__}: {e}"[:200]
     finally:
         conn.t_close = now()
         if writer is not None:
@@ -146,7 +148,7 @@ async def run(a):
     stop.set()
     for t in tasks:
         t.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    task_errors(conns, await asyncio.gather(*tasks, return_exceptions=True))
     with open(out / "sse-conns.jsonl", "w") as f:
         for c in conns:
             f.write(json.dumps(c.row()) + "\n")
@@ -154,6 +156,14 @@ async def run(a):
         for c in conns:
             for t, s in c.frames:
                 f.write(json.dumps({"c": c.c, "t": t, "s": s}) + "\n")
+
+
+def task_errors(conns, results):
+    """gather(return_exceptions=True) 결과의 태스크 예외(취소 제외)를 그 연결의 err로 남긴다(하네스 리뷰 루프 3 codex 5 — 조용히 버리지 않는다).
+    이미 적힌 사유는 덮지 않는다. 'task <예외 이름>: …' → summarize19.sse_side = client(sse-client-error)."""
+    for c, r in zip(conns, results):
+        if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError) and not c.err:
+            c.err = f"task {type(r).__name__}: {r}"[:200]
 
 
 def writes_of(rows):

@@ -263,7 +263,15 @@ k6pid_line19() {   # 인자: k6 PID 파일 — 실행기가 띄운 k6의 PID로 
   if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then client_line14 "$p"
   else echo "{\"t\":\"$(date -Is)\",\"k6_pcpu\":null,\"k6_rss_kb\":null,\"mem_avail_kb\":$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)}"; fi
 }
-start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상주 컨테이너는 보지 않는다) · k6 PC 5초(실행한 k6의 PID 파일 K6_PIDF — k6pid_line19)
+host_line19() {   # .164 호스트 감시 한 줄(Q/A 37 · 하네스 리뷰 루프 3 — 읽기만): /proc/stat cpu 줄 · CPU 수 · docker stats 전체(이름 · CPU) → timeline-host.jsonl
+  # 상주 컨테이너에는 아무 명령도 보내지 않는다 — 커널 카운터 읽기와 도커 데몬의 통계 조회뿐(판정 = summarize19 host_check)
+  local t; t=$(nowms)
+  remote "head -1 /proc/stat; grep -c '^cpu[0-9]' /proc/stat; docker stats --no-stream --format '{{json .}}'" 2>>"$DIR/.host.err" < /dev/null \
+    | jq -Rsc --argjson t "$t" 'split("\n") | map(select(length > 0)) | {t_ms: $t, stat: (.[0] // null), ncpu: (.[1] // null),
+        ctrs: [.[2:][] | (fromjson? // empty) | {Name, CPUPerc}]}' 2>/dev/null
+}
+start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상주 컨테이너는 보지 않는다) · k6 PC 5초(실행한 k6의 PID 파일 K6_PIDF — k6pid_line19) ·
+                    # 호스트 감시(host_line19 — 호스트 전체 · 측정 밖 컨테이너 CPU 읽기만 · Q/A 37)
   ( while :; do
       t=$(nowms)
       remote "docker stats --no-stream --format '{{json .}}' ${PROJECT19}-app-1 ${PROJECT19}-db-1 ${PROJECT19}-redis-1" 2>>"$DIR/.stats.err" < /dev/null \
@@ -273,6 +281,10 @@ start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상
   ( while :; do
       k6pid_line19 "$K6_PIDF" >> "$DIR/timeline-client.jsonl"
       sleep 5
+    done ) > /dev/null 2>&1 < /dev/null & echo $!
+  ( while :; do
+      host_line19 >> "$DIR/timeline-host.jsonl"
+      sleep "$(P .stats_s)"
     done ) > /dev/null 2>&1 < /dev/null & echo $!
 }
 k6env_of() {   # 인자: 덮을 KEY=VALUE … → k6에 넘길 env 배열(K6_RUN)

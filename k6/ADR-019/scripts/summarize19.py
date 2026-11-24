@@ -4,12 +4,13 @@
     summarize19.py --rep <회차 폴더>               → <회차>/summary19.json · 마지막 줄 = status(ok · invalid:<사유,…> · defect:<사유>)
     summarize19.py --campaign <단계 폴더>          → <단계>/campaign19.json(resource = 방식별 c(T) · D 추정 필요 코어 · 계단 표 · 최대 계단 비교 · Q/A 31 판정 · 자원 배수 /
                                                      sse = 연결 계단 표) · 사람이 읽는 표 출력
+    summarize19.py --plan-check <회차 폴더> <단계> <셀> <rep> [cpus]  → exit 0 = 회차 plan.json · meta.json이 고정 계획과 같음 · 1 = 다름(plan-mismatch — 사유 줄)
     summarize19.py --next <resource 단계 폴더> <회차> <셀>  → 'run <c> <시도>'(다음에 잴 앱 CPU 계단 · 시도 번호) | 'done …'(그 자리 끝 — stuck:<무효로 남은 계단> ·
                                                      skipped:<통과한 계단 위라 측정 안 함> · net_bound:<네트워크에 막혀 재지 않는 계단>)
     summarize19.py --tfind <tfind 회차 폴더>       → T 후보(기준을 겨우 지키는 조회 도착률 — 정수 한 줄) · 못 정하면 exit 1
     summarize19.py --snap <BASE_URL>               → 앱 지표 스냅숏 JSON 한 줄(seat.seatmap.* · JVM 힙 · GC · 프로세스 CPU) · 실패면 exit 1
 
-무효 분류(M4 · ADR-018 규칙): 환경(env — 재측정) = k6-conn-error · pc-mem-low · pc-link-down · k6-send-lag · k6-cpu-saturated · sse-conn-error ·
+무효 분류(M4 · ADR-018 규칙): 환경(env — 재측정) = k6-conn-error · pc-mem-low · pc-link-down · k6-send-lag · k6-cpu-saturated · sse-conn-error · host-busy ·
 하네스(harness — 재측정) = 그 밖의 무효 사유 ·
 결함(defect — 재측정하지 않음 · 멈추고 보고) = 정합성 위반(M3). 자원 계단 회차의 '기준 어김'(pass = false)은 무효가 아니라 결과다."""
 import json
@@ -25,8 +26,11 @@ sys.path.insert(0, str(HERE))
 import plan19  # noqa: E402
 from stale19 import false_hold, load_rows, pct, stale, write_events  # noqa: E402
 
-ENV_REASONS = {"k6-conn-error", "pc-mem-low", "pc-link-down", "k6-send-lag", "k6-cpu-saturated", "sse-conn-error"}
+ENV_REASONS = {"k6-conn-error", "pc-mem-low", "pc-link-down", "k6-send-lag", "k6-cpu-saturated", "sse-conn-error", "host-busy"}
 RETRY_PER_KIND = 2   # 자리마다 환경 2번 · 하네스 2번(따로) 재측정 — campaign19.sh와 같은 규칙
+
+
+CLIENT_SUM_NOTE = "각 분위수의 합(상한 근사) — 전송 p99와 해제+파싱 p99를 따로 재서 더함 · 합산 시간의 p99가 아님(큰 값이 다른 요청에 있으면 합의 p99가 더 클 수도 있다)"
 
 
 def kind_of(status):
@@ -255,6 +259,59 @@ def coverage(srows, client, windows, k6win, judge):
     return {"stats": stats, "pc": {"n": n, "max_gap_ms": g}}, sorted(set(reasons))
 
 
+def _cpu_perc(v):
+    try:
+        return float(str(v).strip().rstrip("%")) / 100
+    except ValueError:
+        return None
+
+
+def host_check(lines, windows, project, judge):
+    """.164 호스트 감시(Q/A 37 · 하네스 리뷰 루프 3 — 읽기만): timeline-host.jsonl 줄 {t_ms(PC), stat('/proc/stat' cpu 줄), ncpu, ctrs:[{Name, CPUPerc}](docker stats 전체)}.
+    표본 = stat · 컨테이너 목록이 읽히고 이 프로젝트 앱 컨테이너(<project>-app-1)가 들어 있는 줄(docker stats가 실제로 돌았다는 근거).
+    측정 밖 CPU = 이름이 '<project>-'로 시작하지 않는 컨테이너의 CPU 합(코어) — 판정 구간 평균 > HOST_OTHER_CPU_MAX = 환경 무효 host-busy.
+    호스트 전체 바쁨(/proc/stat 앞 표본과의 차분 × CPU 수) · 그중 이 프로젝트 밖(호스트 − 이 프로젝트 컨테이너 — 표본기 · dockerd · OS 포함)은 기록만.
+    표본 결손 = stats-sparse와 같은 규칙(판정 구간 표본 0 또는 최대 간격 > STATS_MAX_GAP_S) → host-sample-sparse(하네스).
+    → ({windows:[{n, max_gap_ms, other_cpu_mean, host_busy_mean, host_minus_project_mean}], limit, project}, 사유 목록)."""
+    pre = f"{project}-"
+    samples, prev = [], None
+    for x in sorted((x for x in lines if isinstance(x.get("t_ms"), (int, float))), key=lambda x: x["t_ms"]):
+        ctrs = x.get("ctrs")
+        st = str(x.get("stat") or "").split()
+        if not isinstance(ctrs, list) or len(st) < 5 or st[0] != "cpu" or not any(isinstance(c, dict) and c.get("Name") == f"{pre}app-1" for c in ctrs):
+            continue
+        try:
+            jif = [int(v) for v in st[1:]]
+            ncpu = int(str(x.get("ncpu")).strip())
+        except ValueError:
+            continue
+        cpus = [(str(c.get("Name", "")), _cpu_perc(c.get("CPUPerc"))) for c in ctrs if isinstance(c, dict)]
+        if any(v is None for _, v in cpus):
+            continue
+        total, idle = sum(jif[:8]), jif[3] + (jif[4] if len(jif) > 4 else 0)
+        busy = None
+        if prev is not None and total > prev[0]:
+            busy = (1 - (idle - prev[1]) / (total - prev[0])) * ncpu
+        prev = (total, idle)
+        other = sum(v for n, v in cpus if not n.startswith(pre))
+        mine = sum(v for n, v in cpus if n.startswith(pre))
+        samples.append((x["t_ms"], other, busy, None if busy is None else busy - mine))
+    gmax = judge.get("stats_max_gap_s", plan19.STATS_MAX_GAP_S) * 1000
+    lim = judge.get("host_other_cpu_max", plan19.HOST_OTHER_CPU_MAX)
+    out, reasons = [], []
+    for a, b in windows:
+        xs = [s for s in samples if a <= s[0] <= b]
+        n, g = _gap([s[0] for s in xs], a, b)
+        mean = lambda i: statistics.fmean(v) if (v := [s[i] for s in xs if s[i] is not None]) else None  # noqa: E731
+        w = {"n": n, "max_gap_ms": g, "other_cpu_mean": mean(1), "host_busy_mean": mean(2), "host_minus_project_mean": mean(3)}
+        out.append(w)
+        if not n or g > gmax:
+            reasons.append("host-sample-sparse")
+        elif w["other_cpu_mean"] > lim:
+            reasons.append("host-busy")
+    return {"windows": out, "limit": lim, "project": project}, sorted(set(reasons))
+
+
 def send_check(stage, rows, steps, plan, judge, client, k6win, pc_cpus, pick_drop):
     """PC 쪽 송신 지연의 자체 증거(하네스 리뷰 K12 — 서버 지연과의 상관만으로 PC 원인이라 하지 않는다):
       · 송신 지연 = 실제 송신(t0) − 예정 송신(ss + it × 1000 ÷ 도착률) — 조회 표본 v(그 계단 도착률) · 고르는 사용자 맵 m(W). 보내지 못한 반복이 있는
@@ -309,18 +366,51 @@ def send_check(stage, rows, steps, plan, judge, client, k6win, pc_cpus, pick_dro
 
 # ---- 회차 판정 --------------------------------------------------------------------------------------------------------------------
 def consistency_violations(c):
+    """정합성 응답 → 위반(숫자 > 0인 v_* 칸) · 응답이 객체가 아니면 None. 읽을 수 없는 칸(누락 · null · 형식 오류)은 consistency_unreadable이 본다."""
     if not isinstance(c, dict):
         return None
-    return {k: v for k, v in c.items() if k.startswith("v_") and v not in (0, None)}
+    return {k: v for k, v in c.items() if k.startswith("v_") and _num(v) and v != 0}
 
 
-def write_record_check(rows, dump):
-    """DB에 HELD인 좌석 = k6 쓰기 기록상 마지막이 선점인 좌석(가정 2 — 모든 좌석 쓰기는 k6에서 · 측정 중 만료 없음)."""
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def consistency_unreadable(c):
+    """'모든 위반 0'을 확인할 수 없는 칸(하네스 리뷰 루프 3 codex 3): 필수 키(plan19.CONSISTENCY_KEYS — 앱 consistency의 v_* 전부) 누락 · null · 숫자 아님 ·
+    그 밖 v_* 칸의 숫자 아님 → 사유 목록(비면 읽음). 있으면 하네스 무효 consistency-unreadable(위반이 함께 있으면 결함이 앞선다)."""
+    if not isinstance(c, dict):
+        return ["응답 객체 아님"]
+    out = [f"{k}: 없음" for k in plan19.CONSISTENCY_KEYS if k not in c]
+    out += [f"{k}: {c[k]!r}" for k in c if k.startswith("v_") and not _num(c[k])]
+    return out
+
+
+def write_record_check(rows, dump, amb_max=None):
+    """DB에 HELD인 좌석 = k6 쓰기 기록상 마지막이 선점인 좌석(가정 2 — 모든 좌석 쓰기는 k6에서 · 측정 중 만료 없음).
+    마지막 쓰기(하네스 리뷰 루프 3 codex 4): 쓰기 A가 마지막으로 커밋됐을 수 있다 = 같은 좌석의 다른 쓰기 중 A 응답(t1) 뒤에 보낸(t0) 것이 없다.
+    그런 쓰기들의 결과(선점 · 해제)가 갈리면 그 좌석은 커밋 순서가 모호 — 대조에서 빼고 '모호'로 센다(불일치로 보지 않는다).
+    → {seats(쓴 좌석), ambiguous, ambiguous_frac, k6_kept, db_held, only_k6, only_db, ok(모호 아닌 좌석의 대조), ambiguous_over(모호 비율 > amb_max)}."""
     if not isinstance(dump, dict) or not isinstance(dump.get("held"), list):
         return None
-    kept = {s for s, ev in write_events(rows).items() if ev and ev[-1][1] is False}
-    held = set(dump["held"])
-    return {"k6_kept": len(kept), "db_held": len(held), "only_k6": sorted(kept - held)[:20], "only_db": sorted(held - kept)[:20], "ok": kept == held}
+    ws = {}
+    for r in rows:
+        if (r.get("k") == "h" and r.get("s") == 201) or (r.get("k") == "r" and r.get("s") == 204):
+            t1 = r.get("t1")
+            t0 = r.get("t0", t1)
+            ws.setdefault(r["seat"], []).append((t0, t1, r["k"] == "h"))
+    kept, amb = set(), set()
+    for seat, w in ws.items():
+        last = {held for (t0, t1, held) in w if not any(b[0] > t1 for b in w)}
+        if len(last) > 1:
+            amb.add(seat)
+        elif last == {True}:
+            kept.add(seat)
+    held = set(dump["held"]) - amb
+    frac = len(amb) / len(ws) if ws else 0.0
+    return {"seats": len(ws), "ambiguous": len(amb), "ambiguous_frac": frac, "ambiguous_seats": sorted(amb)[:20],
+            "k6_kept": len(kept), "db_held": len(held), "only_k6": sorted(kept - held)[:20], "only_db": sorted(held - kept)[:20], "ok": kept == held,
+            "ambiguous_over": amb_max is not None and frac > amb_max}
 
 def rep_summary(d):
     d = Path(d)
@@ -389,6 +479,13 @@ def rep_summary(d):
             reasons.append("stats-missing")
         out["coverage"], cov_r = coverage(srows, client, jwin if stage != "sse" else [(win["t0_ms"], win["t1_ms"])], (win["t0_ms"], win["t1_ms"]), judge)
         reasons += cov_r
+        hl = _jsonl(d / "timeline-host.jsonl")
+        if not (d / "timeline-host.jsonl").exists():
+            reasons.append("host-stats-missing")
+        else:
+            proj = (_read(d / "meta.json") or {}).get("project") or ("seatlab19local" if plan.get("local") else "seatlab")
+            out["host"], host_r = host_check(hl, jwin if stage != "sse" else [(win["t0_ms"], win["t1_ms"])], proj, judge)
+            reasons += host_r
         out["send"], send_r = send_check(stage, rows, out["steps"], plan, judge, client, (win["t0_ms"], win["t1_ms"]), win.get("pc_cpus"), pick_drop)
         reasons += send_r
     else:
@@ -399,7 +496,9 @@ def rep_summary(d):
         reasons.append("k6-conn-error")
     if stage == "sse" and any(r.get("k") in ("m", "h", "r") and r.get("s") == 0 for r in rows):
         reasons.append("k6-conn-error")
-    cl = [x for x in client if isinstance(x.get("mem_avail_kb"), int)]
+    # PC 메모리 하한은 부하 창(k6-window) 안 표본에만(하네스 리뷰 루프 3 codex 6 — 부하 밖 표본으로 무효화하지 않는다)
+    cl = [x for x in client if isinstance(x.get("mem_avail_kb"), int)
+          and (not has_win or ((t := _pc_ms(x.get("t"))) is not None and win["t0_ms"] <= t <= win["t1_ms"]))]
     if any(x["mem_avail_kb"] < judge["pc_mem_run_min_kb"] for x in cl):
         reasons.append("pc-mem-low")
     link = _read(d / "pc-link.json")
@@ -409,12 +508,15 @@ def rep_summary(d):
         reasons.append("pc-link-down")
     # 쓰기 기록 대조 · 정합성
     dump = _read(d / "db-dump.json")
-    wr = write_record_check(rows, dump)
+    wr = write_record_check(rows, dump, judge.get("write_ambiguous_max", plan19.WRITE_AMBIGUOUS_MAX))
     out["write_record"] = wr
     if wr is None:
         reasons.append("db-dump-missing")
-    elif not wr["ok"]:
-        soft("write-record-mismatch", ff is not None)
+    else:
+        if not wr["ok"]:
+            soft("write-record-mismatch", ff is not None)
+        if wr["ambiguous_over"]:
+            soft("write-record-ambiguous", ff is not None)   # 모호 좌석 비율 > WRITE_AMBIGUOUS_MAX(codex 4) — 과부하 회차는 응답이 늦어 겹침이 결과의 일부
     # 가정 2(하네스 리뷰 K6 · 루프 2 L1): 첫 선점 성공(보낸 시각)부터 홀드 TTL 안이어야 만료 배치가 좌석을 풀지 않는다. 두 구간으로 나눈다 —
     #   · ~ k6 끝(부하 창 끝 PC ms + 시계 차 = 서버 ms): 화면 나이 · 쓰기 기록의 전제 — 넘으면 하네스 무효(hold-ttl-load-exceeded · 과부하여도)
     #   · ~ DB 덤프 완료(now_ms): 최종 상태 대조(쓰기 기록 = DB HELD)의 전제 — 과부하 회차는 quiet(부하 뒤 밀린 요청 · 상한 QUIET_MAX_S)가 길어
@@ -433,9 +535,12 @@ def rep_summary(d):
             soft("hold-ttl-dump-exceeded", ff is not None)
     cons = _read(d / "consistency.json")
     viol = consistency_violations(cons)
-    out["consistency"] = {"violations": viol, "max_per_user": (cons or {}).get("max_per_user") if isinstance(cons, dict) else None}
-    if viol is None:
+    unread = consistency_unreadable(cons) if cons is not None else None
+    out["consistency"] = {"violations": viol, "unreadable": unread, "max_per_user": (cons or {}).get("max_per_user") if isinstance(cons, dict) else None}
+    if cons is None:
         reasons.append("consistency-missing")
+    elif unread:
+        reasons.append("consistency-unreadable")   # 필수 위반 키 누락 · null · 형식 오류(codex 3) — '모든 위반 0'을 확인하지 못함
     out["app_metrics"] = app_metric_delta(_read(d / "snap-before.json"), _read(d / "snap-after.json"))
     # 단계별
     if stage == "resource":
@@ -457,8 +562,10 @@ def rep_summary(d):
         if dec and dec.get("shape_errors", ["shape_errors 없음"]):
             reasons.append("decode-shape-mismatch")   # 표본 좌석 수 · 형태 ≠ 시드(하네스 리뷰 루프 2 L6) — 클라이언트 지표(바이트 · 해제 · 파싱) 오염 · 과부하와 무관
         s0 = out["steps"][0] if out["steps"] else {}
-        if dec and s0.get("view_p50") is not None and dec.get("decode_ms_p50") is not None:
-            out["client_ms"] = {"p50": s0["view_p50"] + dec["decode_ms_p50"], "p99": s0["view_p99"] + dec["decode_ms_p99"]}
+        if dec and s0.get("view_p50") is not None and dec.get("decode_ms_p50") is not None and s0.get("view_p99") is not None \
+                and dec.get("decode_ms_p99") is not None:
+            # 각 분위수의 합(상한 근사) — 전송(조회) · 해제+파싱을 따로 재서 더한 값이라 합산 시간의 분위수가 아니다(codex 8 · INTERFACE §4)
+            out["client_ms"] = {"p50_sum": s0["view_p50"] + dec["decode_ms_p50"], "p99_sum": s0["view_p99"] + dec["decode_ms_p99"], "note": CLIENT_SUM_NOTE}
         out["resource"] = resource_row(plan, out)
     if stage == "sse":
         out.update(sse_summary(d, plan, rows, srows, reasons))
@@ -481,7 +588,8 @@ def redis_failures(app_metrics):
 
 
 def resource_row(plan, out):
-    """resource 회차 한 줄(계단마다 같은 지표 — 설계 §4): 판정(pass · why) · 조회 p50 · p99 · 클라이언트 시간(전송 + 해제 + 파싱) · 응답 바이트(본문) ·
+    """resource 회차 한 줄(계단마다 같은 지표 — 설계 §4): 판정(pass · why) · 조회(전송) p50 · p99 · 해제+파싱 p50 · p99 · 그 합(client_p50_sum · p99_sum —
+    각 분위수의 합 = 상한 근사 · 합산 시간의 분위수 아님) · 응답 바이트(본문) ·
     헛선점 · 화면 나이 · 선점 p99 · 앱 CPU · 앱 메모리 · DB CPU · Redis 실패 수. 자원은 판정 구간(앞 warm 제외)."""
     s0 = out["steps"][0] if out["steps"] else {}
     rs = (out.get("resources_by_step") or [{}])[0] or {}
@@ -496,7 +604,7 @@ def resource_row(plan, out):
     identity = plan["cell_spec"]["transfer"] == "identity"
     return {"stale_excluded": excl,"cpus": plan.get("cpus"), "rate": rate, "pass": bool(s0.get("pass")), "why": s0.get("why", ["no-sample"]),
             "view_p50": s0.get("view_p50"), "view_p99": s0.get("view_p99"), "hold_p99": s0.get("hold_p99"), "err_rate": s0.get("err_rate"),
-            "client_p50": cm.get("p50"), "client_p99": cm.get("p99"), "decode_p50": dec.get("decode_ms_p50"), "decode_p99": dec.get("decode_ms_p99"),
+            "client_p50_sum": cm.get("p50_sum"), "client_p99_sum": cm.get("p99_sum"), "decode_p50": dec.get("decode_ms_p50"), "decode_p99": dec.get("decode_ms_p99"),
             "wire_bytes": dec.get("wire_bytes_p50"), "false_hold": (out.get("false_hold") or {}).get("ratio"),
             "stale_late_p50": st.get("late_ms_p50"), "stale_late_p99": st.get("late_ms_p99"), "stale_late_frac": st.get("late_frac"),
             "app_cpu": g("app", "cpu_mean"), "app_mem_max_mib": g("app", "mem_max_mib"), "db_cpu": g("db", "cpu_mean"), "redis_cpu": g("redis", "cpu_mean"),
@@ -656,14 +764,64 @@ def attempts_of(rep_dir):
     return hist
 
 
+def plan_mismatch(rep_dir, stage, cell, rep, cpus=None):
+    """회차 계획 대조(하네스 리뷰 루프 3 codex 1 — 계단 상태 · 캠페인 재개 전): 그 회차 폴더의 plan.json = plan19.render(단계, 셀, rep, cpus) 그대로
+    (smoke · over · local 칸 없음 · 거짓)이고 meta.json의 단계 · 셀 · rep · 앱 CPU(· 자리)가 같고 smoke · local이 참이 아니어야 한다.
+    → 어긋난 칸 목록(비면 고정 계획과 같음) — 스모크 · 다른 부하 · 길이 · 셀 · CPU · rep 회차가 본 캠페인 결과에 섞이지 않게(하네스 무효 plan-mismatch)."""
+    d = Path(rep_dir)
+    plan, meta = _read(d / "plan.json"), _read(d / "meta.json")
+    out = []
+    if not isinstance(plan, dict):
+        return ["plan.json 없음 · 깨짐"]
+    if not isinstance(meta, dict):
+        out.append("meta.json 없음 · 깨짐")
+        meta = {}
+    try:
+        want = json.loads(json.dumps(plan19.render(stage, cell, int(rep), cpus=cpus if stage == "resource" else None)))
+    except (SystemExit, ValueError, TypeError) as e:
+        return [f"고정 계획을 렌더하지 못함: {e}"]
+    for k in ("smoke", "over", "local"):
+        if plan.get(k):
+            out.append(f"plan.{k} = {plan[k]!r}")
+    for k in sorted(set(want) | set(plan) - {"smoke", "over", "local"}):
+        if plan.get(k) != want.get(k):
+            out.append(f"plan.{k}: 기대 {str(want.get(k))[:60]} · 실제 {str(plan.get(k))[:60]}")
+    for k in ("smoke", "local"):
+        if meta.get(k):
+            out.append(f"meta.{k} = {meta[k]!r}")
+    for k, w in (("stage", stage), ("cell", cell), ("rep", int(rep)), ("slot", want["slot"])):
+        if k in meta and meta[k] != w or (k != "slot" and k not in meta and meta):
+            out.append(f"meta.{k}: 기대 {w!r} · 실제 {meta.get(k)!r}")
+    mc = meta.get("app_cpus", meta.get("cpus"))
+    try:
+        if meta and float(mc) != float(want["cpus"]):
+            out.append(f"meta.app_cpus: 기대 {want['cpus']:g} · 실제 {mc!r}")
+    except (TypeError, ValueError):
+        out.append(f"meta.app_cpus: 기대 {want['cpus']:g} · 실제 {mc!r}")
+    return out
+
+
+def _slot_args(rep_dir):
+    """resource 자리 폴더 <셀>/c<앱 CPU>/rep<k> → (셀, rep, cpus) · 모양이 다르면 None."""
+    d = Path(rep_dir)
+    try:
+        return d.parent.parent.name, int(d.name[3:]), float(d.parent.name[1:])
+    except ValueError:
+        return None
+
+
 def stair_state(rep_dir):
     """자리(셀 · 앱 CPU · 회차)의 상태: None(아직 안 잼) · 'pass' · 'fail'(유효 회차의 판정) · 'retry'(무효 — 재측정 남음) · 'stuck'(재측정 상한 소진) · 'defect'.
+    status ok여도 plan.json · meta.json이 고정 계획과 다르면(plan_mismatch) 하네스 무효로 센다(하네스 리뷰 루프 3 codex 1).
     재측정 규칙 = campaign19.sh와 같다: 마지막 시도의 분류(env · harness)가 앞 시도들에서 RETRY_PER_KIND번 미만이면 재측정."""
     hist = attempts_of(rep_dir)
     if not hist:
         return None
     last = hist[-1]
     k = kind_of(last)
+    sa = _slot_args(rep_dir)
+    if k == "valid" and sa is not None and plan_mismatch(rep_dir, "resource", sa[0], sa[1], sa[2]):
+        k = "harness"   # 고정 계획과 다른 회차(스모크 · 다른 부하 · 길이 · 셀 · CPU · rep — codex 1) = 하네스 무효 plan-mismatch(재측정 · 결과에 넣지 않음)
     if k == "valid":
         s = _read(Path(rep_dir) / "summary19.json")
         p = (s.get("resource") or {}).get("pass") if isinstance(s, dict) else None
@@ -709,10 +867,10 @@ def next_action(root, rep, cell, ladder=None):
                     + ([f"skipped_stuck:{j(cs['skipped_stuck'])}"] if cs["skipped_stuck"] else []) + ([f"net_bound:{j(nb)}"] if nb else []))
 
 
-RES_KEYS = ("view_p50", "view_p99", "client_p50", "client_p99", "decode_p50", "wire_bytes", "false_hold", "stale_late_p50", "stale_late_p99",
+RES_KEYS = ("view_p50", "view_p99", "client_p50_sum", "client_p99_sum", "decode_p50", "decode_p99", "wire_bytes", "false_hold", "stale_late_p50", "stale_late_p99",
             "stale_late_frac", "hold_p99", "err_rate", "app_cpu", "app_mem_max_mib", "db_cpu", "redis_cpu", "redis_failures")
 # 화면 나이 · 클라이언트 시간은 판정 실패(pass = false) 회차를 빼고 중앙값 · 범위를 낸다 — 실패 회차 값은 <키>_failed에 따로(하네스 리뷰 K11 · INTERFACE §4)
-PASS_ONLY_KEYS = ("client_p50", "client_p99", "decode_p50", "stale_late_p50", "stale_late_p99", "stale_late_frac")
+PASS_ONLY_KEYS = ("client_p50_sum", "client_p99_sum", "decode_p50", "decode_p99", "stale_late_p50", "stale_late_p99", "stale_late_frac")
 # 값 없음(None) = 무한대인 지표(실패한 선점 = 무한대 p99 · 판정 표본 없음) — 중앙값에서 무한대로 유지한다(하네스 리뷰 루프 2 L7). 그 밖 지표는 값 없는 회차 수를 <키>_none에
 INF_KEYS = ("view_p50", "view_p99", "hold_p99")
 SKIP_NOTE = "통과한 계단 위라 측정 안 함"
@@ -720,10 +878,11 @@ SKIP_STUCK_NOTE = "무효로 남은 계단 위라 측정 안 함"
 NET_NOTE = "네트워크에 막혀 측정 안 함(최대 계단만)"
 EST_NOTE = "추정(선형 — c(T) × D ÷ T · 캐시 방식은 실제로 선형보다 유리할 수 있음 · 앱 한 대가 아니라 총 코어)"
 CT_STATUS = {"ok": "ok", "incomplete": "계단 미완", "stuck": "무효로 남은 계단 있음", "max-fail": "최대 계단 실패 — D 추정 불가",
+             "no-common-pass": "3회 모두 통과한 계단 없음 — D 추정 불가",
              "net-bound": "네트워크에 막힘"}
 
 
-def cell_estimate(state, needed, rate, net_bound):
+def cell_estimate(state, needed, rate, net_bound, all_top_fail=None):
     """방식 한 줄의 c(T) · D 추정 필요 코어(Q/A 30 · 31). c(T) = needed(3회 모두 통과한 가장 작은 계단) — 계단을 다 잰(state ok) 방식만 ·
     네트워크에 막힌 셀은 c(T) · D 추정 없음 · 최대 계단 실패(needed 없음)도 D 추정 불가. T = 잰 부하(rate — 없으면 plan19.T_RATE).
     D 추정 필요 코어 = c(T) × D ÷ T(선형 추정). → {c_t, d_est_cores, ct_status, ct_status_text, t_rate, d_rate, est_note?}."""
@@ -733,7 +892,8 @@ def cell_estimate(state, needed, rate, net_bound):
     elif state != "ok":
         st = state if state in ("stuck", "incomplete") else "incomplete"
     elif needed is None:
-        st = "max-fail"
+        # 모든 회차가 최대 계단에서 어김 = max-fail(Q/A 36) · 일부 회차만 어겼는데 3회 모두 통과한 계단이 없음 = no-common-pass(Q/A 29 — D 추정 불가)
+        st = "no-common-pass" if all_top_fail is False else "max-fail"
     else:
         st = "ok"
     c_t = needed if st == "ok" else None
@@ -766,8 +926,9 @@ def resource_table(root, reps=None, ladder=None):
     table = {}
     for cell in [c["name"] for c in plan19.CELLS]:
         nb = plan19.net_bound(cell)
-        per_c = {c: {"measured": 0, "pass": 0, "fail": 0, "skipped_reps": [], "skipped_stuck_reps": [], "stuck_reps": [], "_rows": []} for c in ladder}
-        needed_by_rep, rep_done, done, any_run, nonmono, max_fail = [], [], True, False, [], []
+        per_c = {c: {"measured": 0, "pass": 0, "fail": 0, "skipped_reps": [], "skipped_stuck_reps": [], "stuck_reps": [], "plan_mismatch_reps": [], "_rows": []}
+                 for c in ladder}
+        needed_by_rep, rep_done, done, any_run, nonmono, top_fail = [], [], True, False, [], []
         for k in range(1, reps + 1):
             cs = climb_state(root, k, cell, ladder)   # 네트워크에 막힌 셀은 최대 계단만(plan19.ladder_of)
             any_run = any_run or any(s is not None for s in cs["states"].values())
@@ -780,6 +941,9 @@ def resource_table(root, reps=None, ladder=None):
             for c in cs["skipped_stuck"]:
                 per_c[c]["skipped_stuck_reps"].append(k)
             for c, s in cs["states"].items():
+                rd = rep_dir_of(root, cell, c, k)
+                if s is not None and kind_of(_status(rd)) == "valid" and plan_mismatch(rd, "resource", cell, k, c):
+                    per_c[c]["plan_mismatch_reps"].append(k)   # 마지막 시도가 고정 계획과 다름(codex 1) — 결과에 넣지 않음
                 if s == "stuck":
                     per_c[c]["stuck_reps"].append(k)
                 if s in ("pass", "fail"):
@@ -788,7 +952,7 @@ def resource_table(root, reps=None, ladder=None):
                     row = (_read(rep_dir_of(root, cell, c, k) / "summary19.json") or {}).get("resource") or {}
                     per_c[c]["_rows"].append(row)
             if cs["states"].get(top) == "fail":
-                max_fail.append(k)  # 최대 계단 실패(어느 회차든 — 하네스 리뷰 K2 · Q/A 31: D 추정 없음 · 후보 제외)
+                top_fail.append(k)  # 최대 계단 어김(Q/A 36 — 모든 회차면 max-fail · 일부면 '단조 아님' 표지)
             if cs["needed"] is not None and cs["needed"] != top and cs["states"].get(top) == "fail":
                 nonmono.append(k)   # 아래 계단에서 통과했는데 최대 계단에서 어김 — 단조 가정이 깨진 회차(표에 '단조 아님')
         if not any_run:
@@ -814,14 +978,17 @@ def resource_table(root, reps=None, ladder=None):
             elif per_c[c]["skipped_stuck_reps"]:
                 per_c[c]["note"] = SKIP_STUCK_NOTE
         stuck = any(per_c[c]["stuck_reps"] for c in ladder)
-        rule = needed_rule(needed_by_rep)
-        if max_fail:
-            rule["needed"] = None   # 어느 회차든 최대 계단 실패 → c(T) · D 추정 없음(아래 계단 통과가 있어도 — 단조 아님)
+        rule = needed_rule(needed_by_rep)   # Q/A 29 · 36: 필요 자원 = 3회 모두 통과한 가장 작은 계단
+        all_top_fail = len(top_fail) == reps
+        if all_top_fail:
+            rule["needed"] = None   # 모든 회차가 최대 계단에서 어김 → max-fail(c(T) · D 추정 없음 · 후보 제외 — Q/A 31 · 36)
         row = {"state": "ok" if done and not stuck else ("stuck" if done else "incomplete"), "rate": rate, "needed_by_rep": needed_by_rep, "rep_done": rep_done,
-               **rule, "nonmonotonic_reps": nonmono, "max_fail_reps": max_fail, "network_bound": nb, "per_c": {f"{c:g}": v for c, v in per_c.items()},
+               **rule, "nonmonotonic_reps": nonmono, "top_fail_reps": top_fail, "max_fail_reps": top_fail if all_top_fail else [],
+               "max_step_flag": f"최대 계단 어김 — 단조 아님(rep {top_fail})" if top_fail and not all_top_fail else None,
+               "network_bound": nb, "per_c": {f"{c:g}": v for c, v in per_c.items()},
                "at_max": {k: v for k, v in per_c[top].items() if k in RES_KEYS or k.endswith(("_range", "_failed", "_none", "_inf"))
                           or k in ("measured", "pass", "fail", "network_bound")}}
-        row.update(cell_estimate(row["state"], row["needed"], rate, nb))
+        row.update(cell_estimate(row["state"], row["needed"], rate, nb, all_top_fail))
         if nb:   # Q/A 32 — 회선 아래 부하로 잰 값 · T에서의 판정은 계산
             row["rate_note"] = (f"잰 부하 {rate:g}/s(Q/A 32 — 회선 아래 · 최대 계단만)" if rate is not None else f"잰 부하 없음(계획 {plan19.IDENTITY_MEASURE_RATE}/s)") + \
                 f" · T {plan19.T_RATE}/s에서는 네트워크에 막힘(계산 — {plan19.T_RATE} × 약 {plan19.IDENTITY_BODY_MB:g}MB ≈ {plan19.T_RATE * plan19.IDENTITY_BODY_MB:g}MB/s > 125MB/s)"
@@ -830,8 +997,9 @@ def resource_table(root, reps=None, ladder=None):
         if nb:
             row["verdict"] = plan19.net_bound_reason()   # 계획 T 기준(네트워크에 막힘은 계획 단계 판정 — 잰 부하는 rate_note)
         elif row["ct_status"] == "max-fail":
-            row["verdict"] = (f"최대 계단 실패(rep {max_fail}) — 이 서버로 T를 못 버팀 · D 추정 불가 · 후보 제외" if max_fail
-                              else "최대 계단 실패 — 이 서버로 T를 못 버팀 · D 추정 불가 · 후보 제외")
+            row["verdict"] = f"최대 계단 실패(모든 회차 rep {top_fail}) — 이 서버로 T를 못 버팀 · D 추정 불가 · 후보 제외"
+        elif row["ct_status"] == "no-common-pass":
+            row["verdict"] = f"3회 모두 통과한 계단 없음(회차별 {needed_by_rep}) — D 추정 불가"
         table[cell] = row
     return table
 
@@ -860,7 +1028,10 @@ def decide_resource(table):
     · 최대 계단의 헛선점이 같은 전송 형태 none 대비 +DECIDE_FALSE_HOLD_PP%p 안 → D 추정 필요 코어 최소 → 동률이면 더 단순한 쪽
       (none < ttl < event < redis · bytes와 objects 동률이면 objects 아님). 그래도 여럿이면 best = None(사람이 정함 — tied · simplest에 남김).
     · 자원 배수(multiple) = 캐시 없음의 D 추정 필요 코어 ÷ 고른 방식의 그것(캐시 없음이 D 추정 불가면 '캐시 없음 불가').
-    rule: incomplete · least-d-cores · no-candidate(헛선점 상한을 모두 넘음) · impossible(D 추정이 되는 방식 없음)."""
+    · 헛선점 값이 없거나 결측 회차가 있으면(기준 none 포함) 그 방식은 '판정 불가'(undecided) — 그런 방식이 후보 최소 이하의 D 추정 코어면 결론을 내지 않는다(codex 2).
+    · 고른 방식에 '최대 계단 어김 — 단조 아님' 표지가 있으면 best = None · flagged_best · rule needs-human(Q/A 36).
+    rule: incomplete · least-d-cores · needs-human(사람 확인) · undecidable(헛선점 결측으로 판정 불가) · no-candidate(헛선점 상한을 실제로 모두 넘음) ·
+    impossible(D 추정이 되는 방식 없음)."""
     names = [c["name"] for c in plan19.CELLS]
     out = {"rule": None, "best": None, "candidates": [], "rejected": {}, "tied": [], "simplest": [], "t_rate": plan19.T_RATE, "d_rate": plan19.D_RATE,
            "est_note": EST_NOTE, "provisional": False, "campaign_state": "complete"}
@@ -876,6 +1047,8 @@ def decide_resource(table):
     for n in names:
         if table[n].get("network_bound"):
             out["rejected"][n] = "network-bound(네트워크에 막힘 — 최대 계단만 잼)"
+        elif table[n].get("ct_status") == "no-common-pass":
+            out["rejected"][n] = "no-common-pass(3회 모두 통과한 계단 없음 — D 추정 불가)"
         elif table[n].get("d_est_cores") is None:
             out["rejected"][n] = "max-step-fail(최대 계단 실패 — D 추정 불가)"
         else:
@@ -883,19 +1056,32 @@ def decide_resource(table):
     if not est:
         out.update({"rule": "impossible", "note": "D 추정이 되는 방식 없음 — 모든 방식이 최대 계단 실패 또는 네트워크에 막힘"})
         return out
+    undecided = []
     for n in est:
         ref = table["none-" + plan19.CELL[n]["transfer"]]
-        fh, rfh = table[n]["at_max"].get("false_hold"), ref["at_max"].get("false_hold")
-        if fh is None or rfh is None:
-            out["rejected"][n] = "판정 불가(최대 계단 헛선점 값 없음)"
-        elif (fh - rfh) * 100 > plan19.DECIDE_FALSE_HOLD_PP:
+        am, ram = table[n].get("at_max") or {}, ref.get("at_max") or {}
+        fh, rfh = am.get("false_hold"), ram.get("false_hold")
+        miss, rmiss = am.get("false_hold_none") or 0, ram.get("false_hold_none") or 0
+        if fh is None or rfh is None or miss or rmiss:
+            # 기준(none) · 후보의 최대 계단 헛선점이 없거나 결측 회차가 있음 = 상한 통과 여부 판정 불가(codex 2 — 남은 값만으로 고르지 않는다)
+            out["rejected"][n] = f"판정 불가(최대 계단 헛선점 결측 {miss if fh is not None else '전부'} · 기준 {ref.get('cell', 'none-' + plan19.CELL[n]['transfer'])} 결측 {rmiss if rfh is not None else '전부'})"
+            undecided.append(n)
+        elif (fh - rfh) * 100 > plan19.DECIDE_FALSE_HOLD_PP + 1e-9:   # +X%p 그 값은 상한 안(부동소수 오차로 떨어뜨리지 않는다)
             out["rejected"][n] = "false-hold"
         else:
             out["candidates"].append(n)
+    out["undecided"] = undecided
     if not out["candidates"]:
-        out.update({"rule": "no-candidate", "note": "D 추정이 되는 방식이 모두 헛선점 상한을 넘음"})
+        if undecided:
+            out.update({"rule": "undecidable", "note": f"헛선점 값 결측으로 상한 통과 여부를 판정할 수 없는 방식 {undecided} — 나머지는 상한을 넘음"})
+        else:
+            out.update({"rule": "no-candidate", "note": "D 추정이 되는 방식이 모두 헛선점 상한을 넘음"})
         return out
     low = min(table[n]["d_est_cores"] for n in out["candidates"])
+    blocking = [n for n in undecided if table[n]["d_est_cores"] <= low * (1 + 1e-9)]
+    if blocking:   # 판정 불가 방식이 D 추정 코어가 같거나 더 적다 — 그 방식이 이길 수 있어 결론을 내지 않는다
+        out.update({"rule": "undecidable", "note": f"헛선점 값 결측으로 판정할 수 없는 방식 {blocking}의 D 추정 코어가 후보 최소({low:g}) 이하"})
+        return out
     out["tied"] = sorted(n for n in out["candidates"] if math.isclose(table[n]["d_est_cores"], low, rel_tol=1e-9))
     best_rank = min(_rank(n) for n in out["tied"])
     out["simplest"] = [n for n in out["tied"] if _rank(n) == best_rank]
@@ -905,6 +1091,10 @@ def decide_resource(table):
     out["best"] = out["simplest"][0] if len(out["simplest"]) == 1 else None
     out["multiples"] = {n: _multiple(table, n) for n in out["simplest"]}
     out["multiple"] = out["multiples"][out["best"]] if out["best"] else None
+    if out["best"] and table[out["best"]].get("max_step_flag"):
+        # Q/A 36: 고른 방식이 일부 회차에서 최대 계단을 어김(단조 아님) — 판정을 사람 확인으로
+        out.update({"rule": "needs-human", "flagged_best": out["best"], "best": None,
+                    "note": f"고른 방식 {out['best']}: {table[out['best']]['max_step_flag']} — 사람 확인(Q/A 36)"})
     return out
 
 
@@ -927,7 +1117,8 @@ def table_text(out):
             continue
         m = r.get("at_max") or {}
         fh = m.get("false_hold")
-        note = " · ".join(x for x in (r.get("verdict"), r.get("rate_note"), f"단조 아님 rep {r['nonmonotonic_reps']}" if r.get("nonmonotonic_reps") else None) if x)
+        note = " · ".join(x for x in (r.get("verdict"), r.get("rate_note"), r.get("max_step_flag"),
+                                      f"단조 아님 rep {r['nonmonotonic_reps']}" if r.get("nonmonotonic_reps") and not r.get("max_step_flag") else None) if x)
         byrep = ",".join(f"{x:g}" if x is not None else ("실패" if dn else "미완")
                          for x, dn in zip(r.get("needed_by_rep", []), r.get("rep_done") or [True] * len(r.get("needed_by_rep", []))))
         dtxt = "-" if r.get("d_est_cores") is None else f"{r['d_est_cores']:g}(추정)"
@@ -937,6 +1128,7 @@ def table_text(out):
         lines.append(f"| {n} | {r['state']} | {byrep} | {_f(r.get('c_t')) if r.get('c_t') is not None else r.get('ct_status_text')} | {dtxt} | "
                      f"{vp} · {'-' if fh is None else f'{fh * 100:.1f}%'} · {_f(m.get('app_cpu'), 2)} · {_f(m.get('db_cpu'), 2)} | {note} |")
     lines.append(f"# 판정(Q/A 31): rule = {d['rule']} · best = {d.get('best')}"
+                 + (f" · 사람 확인(Q/A 36 — 고른 방식 {d['flagged_best']}: 최대 계단 어김 — 단조 아님)" if d.get("flagged_best") else "")
                  + (f" · 잠정(캠페인 미완 — 후보 아닌 셀 무효로 남음 {d.get('not_ok', [])})" if d.get("provisional") else ""))
     if d["rule"] == "incomplete":
         lines.append(f"  판정하지 않음 — 빠진 방식 {len(d.get('missing', []))}개 · 계단 미완 · 무효 {d.get('not_ok', [])}")
@@ -963,6 +1155,8 @@ def sse_table(root):
         s = _read(f)
         if not (isinstance(s, dict) and s.get("status") == "ok" and s.get("stage") == "sse"):
             continue
+        if plan_mismatch(f.parent, "sse", s.get("cell"), s.get("rep", 1)):
+            continue   # 고정 계획과 다른 회차(스모크 등 — codex 1)는 표에 넣지 않는다
         sse = s.get("sse") or {}
         table[s["cell"]] = {"ready": sse.get("ready"), "snap_ms_p99": sse.get("snap_ms_p99"), "prop_p50": (sse.get("propagation") or {}).get("lat_ms_p50"),
                             "prop_p99": (sse.get("propagation") or {}).get("lat_ms_p99"),
@@ -1041,6 +1235,10 @@ def main(argv):
         else:
             print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
+    if a[:1] == ["--plan-check"] and len(a) in (5, 6):   # <회차 폴더> <단계> <셀> <rep> [cpus] → exit 0 고정 계획과 같음 · 1 다름(사유 출력)
+        bad = plan_mismatch(a[1], a[2], a[3], int(a[4]), float(a[5]) if len(a) == 6 else None)
+        print("\n".join(bad) if bad else "plan ok")
+        return 1 if bad else 0
     if a[:1] == ["--next"] and len(a) == 4:
         print(next_action(a[1], int(a[2]), a[3]))
         return 0

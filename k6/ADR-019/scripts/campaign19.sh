@@ -48,13 +48,17 @@ if [[ -z "${CHECK_ONLY:-}" && "${CAMPAIGN19_FROZEN:-0}" != 1 ]]; then
 fi
 SRC="$(cd "$(dirname "$0")" && pwd)"
 st_of() { cat "$ROOT/$2/rep$1/status" 2>/dev/null; }   # 인자: rep 자리
+# sse 자리의 실효 status(하네스 리뷰 루프 3 codex 1): status가 있어도 회차 plan.json · meta.json이 고정 계획과 다르면(스모크 · 다른 부하 등) invalid:plan-mismatch
+#   — 재측정 대상(앞 시도로 옮겨 남김 · 결과에 섞지 않음). resource는 summarize19.py --next(stair_state)가 같은 대조를 한다
+sst_of() { local st; st="$(st_of "$1" "$2")"
+  if [[ -n "$st" ]] && ! python3 -I "$SRC/summarize19.py" --plan-check "$ROOT/$2/rep$1" sse "$2" "$1" > /dev/null 2>&1; then echo "invalid:plan-mismatch"; else echo "$st"; fi; }
 next_of() { python3 -I "$SRC/summarize19.py" --next "$ROOT" "$1" "$2"; }   # 인자: rep cell(resource)
 # 계획 대 실행: sse = 자리마다 status · resource = 자리마다 계단 오르기가 끝남(next = done …)
 missing_of() { local seq k c; while read -r seq k c; do [[ -n "$seq" ]] || continue
   if [[ "$STAGE_OF" == resource ]]; then [[ "$(next_of "$k" "$c")" == done* ]] || echo "#$seq rep$k $c"; else [[ -n "$(st_of "$k" "$c")" ]] || echo "#$seq rep$k $c"; fi; done; }
 invalid_of() { local seq k c st; while read -r seq k c; do [[ -n "$seq" ]] || continue
   if [[ "$STAGE_OF" == resource ]]; then st="$(next_of "$k" "$c")"; [[ "$st" == *stuck:* || "$st" == *defect:* ]] && echo "#$seq rep$k $c $st"
-  else st="$(st_of "$k" "$c")"; [[ -z "$st" || "$st" == ok ]] || echo "#$seq rep$k $c $st"; fi; done; }
+  else st="$(sst_of "$k" "$c")"; [[ -z "$st" || "$st" == ok ]] || echo "#$seq rep$k $c $st"; fi; done; }
 if [[ -n "${CHECK_ONLY:-}" ]]; then
   ROOT="$(cd "$CHECK_ONLY" && pwd)" || exit 2
   [[ -s "$ROOT/order.txt" && -s "$ROOT/plan.json" ]] || { echo "order.txt · plan.json 없음 — $ROOT" >&2; exit 2; }
@@ -79,6 +83,7 @@ while (( $# )); do
   esac
 done
 [[ "$STAGE" =~ ^(resource|sse)$ ]] || { echo "--stage resource|sse 필수(tfind는 run19.sh --stage tfind --smoke)" >&2; exit 2; }
+[[ "$CID" != smoke19-* ]] || { echo "--id $CID — smoke19- id는 스모크(run19.sh --smoke) 전용이다(캠페인 결과에 스모크 회차가 섞이지 않게 — 하네스 리뷰 루프 3)" >&2; exit 2; }
 STAGE_OF="$STAGE"
 SHA=$(git -C "$REPO" rev-parse --short=8 "${SHA:-HEAD}^{commit}") || exit 2
 [[ "$SHA" == "$C19_SHA" ]] || { echo "동결 SHA $C19_SHA ≠ --sha $SHA" >&2; exit 2; }
@@ -148,11 +153,11 @@ fi
 LOG="$ROOT/CAMPAIGN.log"
 RUN_MODE=(); (( SIMU )) && RUN_MODE=(--simulate) && (( C19_WT )) && RUN_MODE+=(--worktree)
 # 분류(summarize19.kind_of와 같은 규칙): defect:* = 결함 · invalid 중 환경 사유(k6-conn-error · pc-mem-low · pc-link-down · k6-send-lag · k6-cpu-saturated ·
-#   sse-conn-error)가 하나라도 있으면 env · 그 밖 무효와 status 없는 시도는 harness · ok는 valid
+#   sse-conn-error · host-busy)가 하나라도 있으면 env · 그 밖 무효와 status 없는 시도는 harness · ok는 valid
 kind_of() {
   case "$1" in "") echo harness; return ;; defect:*) echo defect; return ;; invalid:*) ;; *) echo valid; return ;; esac
   local r rs; IFS=, read -ra rs <<< "${1#invalid:}"
-  for r in "${rs[@]}"; do case "$r" in pc-link-down|pc-mem-low|k6-conn-error|k6-send-lag|k6-cpu-saturated|sse-conn-error) echo env; return ;; esac; done
+  for r in "${rs[@]}"; do case "$r" in pc-link-down|pc-mem-low|k6-conn-error|k6-send-lag|k6-cpu-saturated|sse-conn-error|host-busy) echo env; return ;; esac; done
   echo harness
 }
 attempts_of() { local d="$ROOT/$2/rep$1" n; for n in $(ls -d "$d".attempt* 2>/dev/null | sed 's/.*\.attempt//' | sort -n); do cat "$d.attempt$n/status" 2>/dev/null || echo; done; [[ -d "$d" ]] && { cat "$d/status" 2>/dev/null || echo; }; }
@@ -210,7 +215,7 @@ else
   for round in 1 2 3 4; do   # 재측정 — invalid만 · 자리마다 환경 2번 · 하네스 2번(따로) · 원래 순서대로
     ran=0
     while read -r seq k c; do
-      st=$(st_of "$k" "$c"); kd=$(kind_of "$st")
+      st=$(sst_of "$k" "$c"); kd=$(kind_of "$st")
       [[ "$kd" == valid ]] && continue
       hist=$(attempts_of "$k" "$c"); n=$(wc -l <<< "$hist")
       used=$(head -n $(( n - 1 )) <<< "$hist" | while IFS= read -r s; do kind_of "$s"; done | grep -cx "$kd"); (( n > 1 )) || used=0

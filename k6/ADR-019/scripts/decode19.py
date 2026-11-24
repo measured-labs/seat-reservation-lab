@@ -7,7 +7,8 @@
   index.jsonl 줄 {i, t_ms, code, size, ce, time_total, time_starttransfer} · s<i>.body.
 측정(부하가 끝난 뒤 · PC에서 · 부하와 섞이지 않게): 표본마다 반복 n번 — 해제(gzip이면 gzip.decompress · 아니면 0) · JSON 파싱(json.loads) 각각 ns 시계.
 집계 = 모든 표본의 반복을 합친 p50 · p99(ms) · 본문 바이트(전송 · JSON) 중앙값. 파싱 시간은 Python json의 값이다 — 브라우저 · 앱 파서의 절대값이 아니라 셀 사이 비교용.
-표본마다 좌석 수 · 형태를 시드와 대조(하네스 리뷰 루프 2 L6): 배열 · 원소 {seatId 정수, available 참거짓} · seatId 중복 없음 · 길이 = plan.json seed.seats(1만) —
+표본마다 좌석 수 · 형태를 시드 · 계약과 대조(하네스 리뷰 루프 2 L6 · 루프 3 codex 7): 배열 · 원소 = 1단계 계약 §2의 필드 다섯(seatId · section · rowNo · seatNo · available —
+  이름 · 형식) · seatId 오름차순(중복 없음) · 길이 = plan.json seed.seats(1만) —
   어긋나면 shape_errors에 적는다(summarize19 → decode-shape-mismatch — 다른 크기의 본문이 1만 석 결과로 집계되지 않게)."""
 import gzip
 import json
@@ -17,22 +18,28 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import plan19  # noqa: E402
 from stale19 import pct  # noqa: E402
 
 
 def shape_error(o, seats):
-    """파싱한 맵 응답 → None(시드와 같은 모양) · 어긋난 내용(문자열): 배열 · 원소 {seatId 정수, available 참거짓} · seatId 중복 없음 · 길이 = seats."""
+    """파싱한 맵 응답 → None(계약 · 시드와 같은 모양) · 어긋난 내용(문자열): 배열 · 원소 = 1단계 계약 §2의 필드 정확히 다섯(plan19.SEAT_MAP_FIELDS —
+    seatId 정수 · section 문자열 · rowNo · seatNo 정수 · available 참거짓) · seatId 오름차순(중복 없음) · 길이 = seats(하네스 리뷰 루프 3 codex 7)."""
     if not isinstance(o, list):
         return f"배열 아님({type(o).__name__})"
     if len(o) != seats:
         return f"좌석 수 {len(o)} ≠ 시드 {seats}"
-    ids = set()
+    want = set(plan19.SEAT_MAP_FIELDS)
+    prev = None
     for x in o:
-        if not (isinstance(x, dict) and type(x.get("seatId")) is int and type(x.get("available")) is bool):
-            return f"원소 모양 다름({str(x)[:60]})"
-        ids.add(x["seatId"])
-    if len(ids) != len(o):
-        return f"seatId 중복({len(o) - len(ids)})"
+        if not isinstance(x, dict) or set(x) != want:
+            return f"원소 필드 다름({str(x)[:80]})"
+        for k, t in zip(plan19.SEAT_MAP_FIELDS, plan19.SEAT_MAP_TYPES):
+            if type(x[k]) is not t:
+                return f"{k} 형식 다름({x[k]!r})"
+        if prev is not None and x["seatId"] <= prev:
+            return f"seatId 오름차순 아님({prev} 뒤 {x['seatId']})"
+        prev = x["seatId"]
     return None
 
 

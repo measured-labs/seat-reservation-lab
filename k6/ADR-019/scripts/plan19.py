@@ -48,7 +48,7 @@ SSE_BASE = "event-bytes-gzip"          # SSE 셀 = event + bytes-gzip 하나(설
 STAGES = ("resource", "sse", "tfind")  # resource = 자원 계단(주 결과) · sse = SSE 연결 계단 · tfind = T 찾기(dry-run 도구 — 캠페인 단계 아님 · --smoke만)
 CAMPAIGN_STAGES = ("resource", "sse")
 REPS = 3
-TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T 500 · 120초 스모크에서 500 못 버팀 → Q/A 34의 T 400)
+TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T 500 · 120초 스모크에서 500 못 버팀 → Q/A 34로 400)
 
 # ---- 공통 조건(M2 — 모든 셀 같다 · 셀 사이에 다른 것은 방식과 앱 CPU 수뿐) ---------------------------------------------------------------
 SCHEDULE = 1
@@ -74,7 +74,7 @@ CPU_STEPS = [1, 2, 4, 8, 10]           # 고정(2026-11-24). 앱 CPU 계단(코�
 HOST_THREADS = 16                      # .164 하드웨어 스레드(명세 Q/A 24)
 HOST_RESERVE = 1                       # 앱 · DB · Redis 밖에 남기는 몫(도커 · OS · 표본기)
 CPU_MAX_ALLOWED = HOST_THREADS - int(RES["DB_CPUS"]) - int(RES["REDIS_CPUS"]) - HOST_RESERVE   # = 10 — DB 4코어 · Redis와 나눠 쓰는 한도
-T_RATE = 400                           # Q/A 34(500 → 400 — .164 스모크 smoke19-164c: 500/s × 120초에서 캐시 없음 10코어도 못 버팀) · Q/A 30 — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
+T_RATE = 400                           # Q/A 34(.164 스모크 smoke19-164c: 500/s × 120초에서 캐시 없음 10코어도 못 버팀 — Q/A 30의 500/s → Q/A 34로 400) — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
 D_RATE = 40_000                        # Q/A 30 — 필요 부하 D(/s · README 전제 20만 명 ÷ 5초). 직접 재지 않는다 — D 추정 필요 코어 = c(T) × D ÷ T(선형 추정)
 W_RATE = 10                            # 고정(2026-11-24) — 고르는 사용자 도착률(/s · 모든 회차 같음)
 RES_S = 120                            # 고정(2026-11-24) — resource 회차 부하 길이(초)
@@ -88,7 +88,7 @@ IDENTITY_MEASURE_RATE = 150            # 고정(2026-11-24 · 하네스 리뷰 �
 LINK_MB_S = 125.0                      # 고정(2026-11-24 · 하네스 리뷰 루프 2) — .164 회선 1Gbps = 125MB/s(budget 회선 사용률의 분모 · 넘으면 문제)
 
 # ---- T 찾기(dry-run 도구 — Q/A 25 · 앞의 벽 찾기 도구) ---------------------------------------------------------------------------------
-TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — T 500 근거) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
+TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — 그때 T 500 근거 → Q/A 34로 400) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
 STEP_S = 30                            # 고정(2026-11-24) — T 찾기 계단 길이(초)
 STEP_WARM_S = 10                       # 고정(2026-11-24) — 계단 앞 몇 초는 판정 표본에서 뺀다
 
@@ -97,7 +97,7 @@ MAP_P99_LIMIT_MS = 500.0               # 고정(2026-11-24) — 조회 p99 상�
 HOLD_P99_LIMIT_MS = 100.0              # 고정(2026-11-24) — 선점 p99 상한(자원 계단 회차에는 같은 회차 안 베이스라인이 없어 절대 상한으로 — T 찾기도 같은 값)
 ERR_RATE_MAX = 0.01                    # 고정(2026-11-24) — (5xx + 연결 실패 + 보내지 못한 반복) ÷ 계획 요청 상한
 # Q/A 31 판정 규칙(Q/A 26을 바꿈 — 'D 추정 필요 코어가 가장 적은 방식'. 캐시 없음도 같은 후보 — '캐시 없음이 통과하면 캐시 불필요'는 없앴다)
-DECIDE_FALSE_HOLD_PP = 2.0             # 고정(2026-11-24) — 헛선점 비율이 같은 전송 형태의 none 대비 +X%p 안(최대 계단에서 — 모든 방식이 잰 같은 자원)
+DECIDE_FALSE_HOLD_PP = 4.0             # 고정(2026-11-24 · Q/A 38 — +2 → +4%p: 회차당 이항 표준오차 약 1.4~1.7%p · 3회 중앙값 차이 약 2%p 폭) — 헛선점 비율이 같은 전송 형태의 none 대비 +X%p 안(최대 계단에서 — 모든 방식이 잰 같은 자원)
 MODE_RANK = {"none": 0, "ttl": 1, "event": 2, "redis": 3}   # 동률이면 더 단순한 쪽(Q/A 31 — Q/A 26과 같은 순서)
 FORM_RANK = {"bytes": 0, "objects": 1}                     # bytes와 objects 동률이면 objects 아님 — none은 objects 형태로 적혀 있어도 0
 
@@ -138,6 +138,19 @@ K6_CPU_SAT_FRAC = 0.9                  # K12 — 부하 창 k6 프로세스 CPU(
 QUIET_MAX_S = 180                      # run19.sh quiet19 상한(초 — 값은 그대로 · 이곳이 출처): 부하 뒤 밀린 요청이 다 처리될 때까지 기다리는 최대
 COLLECT_S = 30                         # 부하 뒤 덤프까지의 수집 몫(초 — quiet 제외: 시계 차 · 스냅숏 · 정합성 · 덤프). 스모크 실측 k6 끝 → 덤프 완료 최대 11.7초
                                        #   (smoke19-164a sse500 · quiet 2초 포함 · resource는 3.7~4.0초)의 약 2.5배
+
+# 하네스 리뷰 루프 3(고정(2026-11-24 · 하네스 리뷰 루프 3) — 결과를 본 뒤 바꾸지 않는다)
+HOST_OTHER_CPU_MAX = 1.0               # Q/A 37 — 측정 밖 컨테이너(.164 docker stats 전체 중 이 프로젝트 밖) CPU 합의 판정 구간 평균 상한(코어). 넘으면 환경 무효 host-busy.
+                                       #   평균인 까닭: 측정을 흔드는 것은 판정 구간 동안 빼앗긴 CPU 총량이고, docker stats 한 표본의 순간 튐(p90)은 표본 30개 안팎에서 흔들린다
+WRITE_AMBIGUOUS_MAX = 0.05             # codex 4 — 쓰기 기록 대조에서 커밋 순서가 모호한 좌석(같은 좌석의 쓰기 구간이 겹침) ÷ 쓴 좌석 상한(SAMPLE_MISSING_MAX와 같은 5%).
+                                       #   넘으면 하네스 무효 write-record-ambiguous(대조가 좌석 대부분을 확인하지 못함)
+CONSISTENCY_KEYS = ("v_duplicate_hold_seats", "v_excess_hold_rows", "v_duplicate_confirmed_seats", "v_reserved_without_confirmed",
+                    "v_confirmed_on_unreserved_seat", "v_held_without_hold", "v_hold_on_unheld_seat", "v_stale_held_seats", "v_over_limit_users",
+                    "v_counter_mismatch")
+                                       # codex 3 — 앱 /internal/consistency(LoadtestDataService.consistency)가 내는 위반 키 전부 · 모두 있고 숫자 0이어야 한다.
+                                       #   v_counter_mismatch는 매수 방식이 counter 계열일 때만 나온다 — ADR-019 compose는 limit-strategy를 넣지 않아 앱 기본(counter-upsert-precheck)
+SEAT_MAP_FIELDS = ("seatId", "section", "rowNo", "seatNo", "available")   # codex 7 — 1단계 계약 test-contract.md §2(필드 정확히 다섯 · seatId 오름차순)
+SEAT_MAP_TYPES = (int, str, int, int, bool)
 
 # ---- 하네스 상수 -----------------------------------------------------------------------------------------------------------------
 USER_BASE = {"warmup": 9_000_000, "tfind": 1_000_000, "resource": 3_000_000, "sse": 5_000_000}
@@ -439,7 +452,8 @@ def render(stage, cell, rep, cpus=None, over=None):
                   "identity_net_rate": IDENTITY_NET_RATE, "identity_measure_rate": IDENTITY_MEASURE_RATE, "t_rate": T_RATE, "d_rate": D_RATE,
                   "stats_max_gap_s": STATS_MAX_GAP_S, "pc_sample_max_gap_s": PC_SAMPLE_MAX_GAP_S, "server_sat_frac": SERVER_SAT_FRAC,
                   "send_lag_p99_max_ms": SEND_LAG_P99_MAX_MS, "k6_cpu_sat_frac": K6_CPU_SAT_FRAC,
-                  "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000, "sse_mem_win_s": SSE_MEM_WIN_S},
+                  "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000, "sse_mem_win_s": SSE_MEM_WIN_S,
+                  "host_other_cpu_max": HOST_OTHER_CPU_MAX, "write_ambiguous_max": WRITE_AMBIGUOUS_MAX},
         "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S, "quiet_max_s": QUIET_MAX_S,
         "k6": {"script": "k6/ADR-019/scenarios/map19.js", "env": k6env, "est_s": round(est)},
         "order": {"seq": next((q for q, rr, cc in order(stage) if (rr, cc) == (rep, cell)), None) if stage in CAMPAIGN_STAGES else None},
