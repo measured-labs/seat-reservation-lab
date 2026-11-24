@@ -12,6 +12,9 @@
     · 아니면 늦음 = t1 − (마지막 바뀐 시각)(그 좌석이 보인 값과 다른 값으로 바뀐 뒤 줄곧 다른 값이었다).
   한 번도 바뀌지 않은 좌석을 팔림으로 보이면 '설명 안 됨'(unexplained — k6가 모르는 쓰기)으로 센다.
   커밋 순서가 모호한 좌석(같은 좌석의 쓰기 구간이 겹쳐 마지막 커밋이 갈림 — DB 대조의 '모호'와 같은 규칙)은 늦음 판정에서 빼고 수를 ambiguous_seats로 적는다(루프 4 P3).
+  겹친 쓰기(송신 · 응답 구간 [t0, t1]이 겹침 — 그 사이 커밋 순서를 응답 순서로 알 수 없다)가 있는 좌석은 겹침 시작(가장 이른 t0)부터 다음 겹치지 않는 쓰기의
+  응답(t1)까지 받은 표본의 (표본, 좌석) 쌍을 늦음 판정에서 빼고 수를 overlap_excluded_pairs로 적는다(하네스 리뷰 루프 5 Opus 2 — 끝의 쓰기가 갈리지 않아
+  좌석 전체가 모호는 아니어도 중간의 겹침이 늦음을 지어낸다).
 - 지표: late_frac = 늦은 (표본, 좌석) ÷ touched (표본, 좌석) · late_ms p50 · p99(늦은 쌍만) · resp_late_ms p50 · p99(표본마다 가장 늦은 좌석 — 없으면 0).
 - 헛선점 = SEAT_NOT_AVAILABLE ÷ 응답 받은 선점(201 · 409 — 하네스 리뷰 루프 2 L8: 상태 0 · 5xx는 '빈자리로 본 좌석이 이미 팔렸나'에 답하지 않아 분모에서 뺀다).
   회차 전체 h 행(예열 구간 포함 · 모든 셀 같은 방식) — 판정 구간만이 아니다."""
@@ -81,6 +84,28 @@ def ambiguous_seats(events):
     return {seat for seat, evs in events.items() if len(last_writes(evs)) > 1}
 
 
+def overlap_spans(evs):
+    """좌석 하나의 쓰기 [(t1, 빔 여부, t0)] → 늦음 판정에서 뺄 구간 [(시작, 끝)](하네스 리뷰 루프 5 Opus 2): 송신 · 응답 구간 [t0, t1]이 겹치는(다음 쓰기의 t0 < 앞 쓰기들의
+    가장 늦은 t1) 쓰기 묶음마다 (묶음의 가장 이른 t0, 다음 묶음 첫 쓰기의 t1 — 없으면 무한대). 쓰기 하나뿐인 묶음은 구간이 없다."""
+    ws = sorted(evs, key=lambda e: (e[2], e[0]))
+    groups, cur, end = [], [], None
+    for e in ws:
+        if cur and e[2] < end:
+            cur.append(e)
+            end = max(end, e[0])
+        else:
+            if cur:
+                groups.append(cur)
+            cur, end = [e], e[0]
+    if cur:
+        groups.append(cur)
+    out = []
+    for i, g in enumerate(groups):
+        if len(g) > 1:
+            out.append((min(e[2] for e in g), groups[i + 1][0][0] if i + 1 < len(groups) else float("inf")))
+    return out
+
+
 def stale(samples, events):
     """samples = [{t1, sold:[…]}] · events = write_events(). 반환 = 집계 dict(모듈 머리말).
     커밋 순서가 모호한 좌석(ambiguous_seats — 겹친 쓰기)은 응답 순서가 실제 좌석 상태 순서가 아닐 수 있어 늦음 판정에서 뺀다(하네스 리뷰 루프 4 P3 ·
@@ -88,8 +113,9 @@ def stale(samples, events):
     amb = ambiguous_seats(events)
     events = {s: v for s, v in events.items() if s not in amb}
     times = {s: [e[0] for e in v] for s, v in events.items()}
+    spans = {s: sp for s, v in events.items() if (sp := overlap_spans(v))}   # 겹친 쓰기 구간(루프 5 Opus 2)
     late, resp_late = [], []
-    touched = ahead = unexplained = n_samples = 0
+    touched = ahead = unexplained = n_samples = excluded = 0
     for v in samples:
         if v.get("sold") is None:
             continue
@@ -97,6 +123,9 @@ def stale(samples, events):
         t, sold = v["t1"], set(v["sold"])
         worst = 0.0
         for seat, evs in events.items():
+            if seat in spans and any(a <= t < b for a, b in spans[seat]):
+                excluded += 1   # 겹친 쓰기 뒤 다음 겹치지 않는 쓰기의 응답 전 — 좌석 값을 응답 순서로 정할 수 없다
+                continue
             k = bisect.bisect_right(times[seat], t)
             shown_avail = seat not in sold
             if k == 0:
@@ -117,7 +146,7 @@ def stale(samples, events):
             worst = max(worst, d)
         unexplained += len([s for s in sold if s not in events and s not in amb])
         resp_late.append(worst)
-    return {"samples": n_samples, "ambiguous_seats": len(amb), "touched_pairs": touched, "late_pairs": len(late), "ahead_pairs": ahead, "unexplained": unexplained,
+    return {"samples": n_samples, "ambiguous_seats": len(amb), "overlap_seats": len(spans), "overlap_excluded_pairs": excluded, "touched_pairs": touched, "late_pairs": len(late), "ahead_pairs": ahead, "unexplained": unexplained,
             "late_frac": (len(late) / touched) if touched else None, "late_ms_p50": pct(late, 50), "late_ms_p99": pct(late, 99),
             "resp_late_ms_p50": pct(resp_late, 50), "resp_late_ms_p99": pct(resp_late, 99)}
 

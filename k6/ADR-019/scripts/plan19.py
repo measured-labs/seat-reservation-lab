@@ -48,7 +48,7 @@ SSE_BASE = "event-bytes-gzip"          # SSE 셀 = event + bytes-gzip 하나(설
 STAGES = ("resource", "sse", "tfind")  # resource = 자원 계단(주 결과) · sse = SSE 연결 계단 · tfind = T 찾기(dry-run 도구 — 캠페인 단계 아님 · --smoke만)
 CAMPAIGN_STAGES = ("resource", "sse")
 REPS = 3
-TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T 500 · 120초 스모크에서 500 못 버팀 → Q/A 34로 400)
+TFIND_CELL = "none-gzip"               # T 찾기 도구의 셀(.164 T 찾기 — none-gzip 10코어 500/s 통과 · 700/s 실패 → Q/A 30의 T 500 · 120초 스모크에서 500 못 버팀 → Q/A 34로 400 → Q/A 42로 300)
 
 # ---- 공통 조건(M2 — 모든 셀 같다 · 셀 사이에 다른 것은 방식과 앱 CPU 수뿐) ---------------------------------------------------------------
 SCHEDULE = 1
@@ -74,11 +74,14 @@ CPU_STEPS = [1, 2, 4, 8, 10]           # 고정(2026-11-24). 앱 CPU 계단(코�
 HOST_THREADS = 16                      # .164 하드웨어 스레드(명세 Q/A 24)
 HOST_RESERVE = 1                       # 앱 · DB · Redis 밖에 남기는 몫(도커 · OS · 표본기)
 CPU_MAX_ALLOWED = HOST_THREADS - int(RES["DB_CPUS"]) - int(RES["REDIS_CPUS"]) - HOST_RESERVE   # = 10 — DB 4코어 · Redis와 나눠 쓰는 한도
-T_RATE = 400                           # Q/A 34(.164 스모크 smoke19-164c: 500/s × 120초에서 캐시 없음 10코어도 못 버팀 — Q/A 30의 500/s → Q/A 34로 400) — 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽)
+T_RATE = 300                           # 고정(2026-11-24 · 하네스 리뷰 루프 5 — Q/A 42). 직접 재는 목표 조회 도착률 T(/s · 모든 resource 회차 같음 · .164 한 대로 직접 잴 수 있는 위쪽).
+                                       #   이력: Q/A 30의 500/s → Q/A 34로 400(smoke19-164c: 500/s × 120초에서 캐시 없음 10코어도 못 버팀) → Q/A 42로 300(예열 보강(Q/A 41) 뒤
+                                       #   none-gzip 10코어 · 400/s × 120초 5번 중 2번 실패(Q/A 42 근거) — 시작 과도가 아니라 부하 중간 순간 피크(smoke19-164g 앱 CPU 6.2 → 10 · 측정 밖 0) ·
+                                       #   가설 = 동시 GC × CPU 쿼터 스로틀링(CS-1 — 미확정 · GC 로그 · 스로틀 관측 칸으로 확인) → 30초 계단 앱 CPU 4.3코어인 300으로 여유)
 D_RATE = 40_000                        # Q/A 30 — 필요 부하 D(/s · README 전제 20만 명 ÷ 5초). 직접 재지 않는다 — D 추정 필요 코어 = c(T) × D ÷ T(선형 추정)
 W_RATE = 10                            # 고정(2026-11-24) — 고르는 사용자 도착률(/s · 모든 회차 같음)
 RES_S = 120                            # 고정(2026-11-24) — resource 회차 부하 길이(초)
-RES_WARM_S = 20                        # 고정(2026-11-24 · Q/A 41 — smoke19-164e 시작 약 40초 과도: 예열 50/s × 20초가 400/s를 데우지 못함 · 10 → 20) —
+RES_WARM_S = 20                        # 고정(2026-11-24 · Q/A 41 — smoke19-164e 시작 약 40초 과도: 예열 50/s × 20초가 400/s를 데우지 못함 · 10 → 20 · Q/A 42로 300에도 그대로) —
                                        #   resource 회차 앞 몇 초는 판정 표본에서 뺀다
 IDENTITY_NET_RATE = 170                # 1Gbps(125MB/s) ÷ 비압축 1만 석 맵 ≈ 0.7MB → 약 170/s(명세 사전 확인 · .164 스모크 본문 701,7xx바이트) —
                                        # T가 넘으면(T × 응답 크기 > 1Gbps) identity 셀은 '네트워크에 막힘': 최대 계단만 재고 계단을 오르지 않는다 · D 추정 · 후보 제외(Q/A 31)
@@ -89,7 +92,7 @@ IDENTITY_MEASURE_RATE = 150            # 고정(2026-11-24 · 하네스 리뷰 �
 LINK_MB_S = 125.0                      # 고정(2026-11-24 · 하네스 리뷰 루프 2) — .164 회선 1Gbps = 125MB/s(budget 회선 사용률의 분모 · 넘으면 문제)
 
 # ---- T 찾기(dry-run 도구 — Q/A 25 · 앞의 벽 찾기 도구) ---------------------------------------------------------------------------------
-TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — 그때 T 500 근거 → Q/A 34로 400) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
+TFIND_STEPS = [300, 500, 700, 900, 1100, 1300, 1600, 2000]   # 고정(2026-11-24 · T 찾기 smoke19-164b와 같은 계단 — 그때 T 500 근거 → Q/A 34로 400 → Q/A 42로 300) — 조회 도착률 계단(/s · 오름차순) · none-gzip × 최대 계단 앱 CPU
 STEP_S = 30                            # 고정(2026-11-24) — T 찾기 계단 길이(초)
 STEP_WARM_S = 10                       # 고정(2026-11-24) — 계단 앞 몇 초는 판정 표본에서 뺀다
 
@@ -121,8 +124,8 @@ SSE_SETTLE_S = 5                       # 고정(2026-11-24) — 쓰기 끝 뒤 �
 SSE_MEM_WIN_S = 10                     # 고정(2026-11-24 · 하네스 리뷰 루프 2 L10) — 연결당 메모리의 앞 · 뒤 창(초): 열기 전 창 · 모든 연결이 첫 맵을 받은 뒤 창.
                                        #   docker stats 실제 간격(스모크 실측 최대 4.3초 — STATS_S 주석)의 2배 이상 · 창 안 앱 메모리 표본 0이면 stats-sparse.
                                        #   run19.sh는 표본기 시작 뒤 이 창만큼 지나서 연결을 열고, 첫 맵 뒤 이 창만큼 기다린 뒤 스냅숏 · 쓰기를 시작한다(창이 쓰기와 겹치지 않게)
-WARMUP = {"s": 30, "w": 5}              # 고정(2026-11-24 · Q/A 41 — smoke19-164e 시작 약 40초 과도: 예열 50/s × 20초가 400/s를 데우지 못함) — 예열(시드 전 · 30초 ·
-                                       #   쓰기 5/s 그대로). 조회 도착률 = 그 셀의 잰 부하(render — resource = 그 회차 부하(T 400/s · identity 셀 150/s) ·
+WARMUP = {"s": 30, "w": 5}              # 고정(2026-11-24 · Q/A 41 — smoke19-164e 시작 약 40초 과도: 예열 50/s × 20초가 400/s를 데우지 못함 · Q/A 42로 300에도 그대로) — 예열(시드 전 · 30초 ·
+                                       #   쓰기 5/s 그대로). 조회 도착률 = 그 셀의 잰 부하(render — resource = 그 회차 부하(T 300/s · identity 셀 150/s) ·
                                        #   sse · tfind = T) — 모든 셀 같은 규칙(M2). 시드 reset 전이라 홀드 TTL과 무관(시드가 홀드 · 캐시를 비운다)
 PC_MEM_RUN_MIN_KB = 4 * 1024 * 1024    # ADR-014 plan14 그대로
 CONSISTENCY_GRACE_S = 20               # /internal/consistency?graceSeconds — 배치 주기 × 2
@@ -147,6 +150,12 @@ HOST_OTHER_CPU_MAX = 1.0               # Q/A 37 — 측정 밖 컨테이너(.164
                                        #   평균인 까닭: 측정을 흔드는 것은 판정 구간 동안 빼앗긴 CPU 총량이고, docker stats 한 표본의 순간 튐(p90)은 표본 30개 안팎에서 흔들린다
 WRITE_AMBIGUOUS_MAX = 0.05             # codex 4 — 쓰기 기록 대조에서 커밋 순서가 모호한 좌석(같은 좌석의 쓰기 구간이 겹침) ÷ 쓴 좌석 상한(SAMPLE_MISSING_MAX와 같은 5%).
                                        #   넘으면 하네스 무효 write-record-ambiguous(대조가 좌석 대부분을 확인하지 못함)
+# 하네스 리뷰 루프 5(고정(2026-11-24 · 하네스 리뷰 루프 5) — 결과를 본 뒤 바꾸지 않는다)
+WARMUP_DROP_MAX = 0.15                 # codex 1 — 예열 k6의 보내지 못한 조회 반복(dropped_iterations{scenario:view0}) ÷ 계획(예열 도착률 × 예열 길이) 상한.
+                                       #   최대 계단(앱 CPU = CPU_STEPS[-1] — sse · tfind 포함) 회차만 판정: 넘으면 warmup-short(통과 회차 = 하네스 무효 · 기준을 어긴 과부하 회차 =
+                                       #   overload_tolerated) · 그 아래 계단은 기록만(summary warmup). 근거(.164 예열 요약 실측 — Q/A 41 · 42 전 T 400 예열): 10코어 · 400/s 예열 누락 1.5% · 8.4% · 3.9%
+                                       #   (smoke19-164f rep1 · rep2 · 164g) · sse 0% · 0.15% · identity 150/s 0.1% → 최대 8.4%의 약 1.8배. 작은 계단은 JIT 컴파일이 예열 CPU를 먹어
+                                       #   누락이 정상(1코어 90~98% — 164c · 164e · 164f · 2코어 90%인 164c ttl1-bytes-gzip c2도 본부하 통과) — 판정하면 통과 계단이 늘 무효가 된다
 CONSISTENCY_KEYS = ("v_duplicate_hold_seats", "v_excess_hold_rows", "v_duplicate_confirmed_seats", "v_reserved_without_confirmed",
                     "v_confirmed_on_unreserved_seat", "v_held_without_hold", "v_hold_on_unheld_seat", "v_stale_held_seats", "v_over_limit_users",
                     "v_counter_mismatch")
@@ -458,7 +467,7 @@ def render(stage, cell, rep, cpus=None, over=None):
                   "stats_max_gap_s": STATS_MAX_GAP_S, "pc_sample_max_gap_s": PC_SAMPLE_MAX_GAP_S, "server_sat_frac": SERVER_SAT_FRAC,
                   "send_lag_p99_max_ms": SEND_LAG_P99_MAX_MS, "k6_cpu_sat_frac": K6_CPU_SAT_FRAC,
                   "tmo_evidence_ms": K6_REQ_TIMEOUT_S * 1000 * TIMEOUT_EVIDENCE_FRAC, "hold_ttl_ms": HOLD_TTL_S * 1000, "sse_mem_win_s": SSE_MEM_WIN_S,
-                  "host_other_cpu_max": HOST_OTHER_CPU_MAX, "write_ambiguous_max": WRITE_AMBIGUOUS_MAX},
+                  "host_other_cpu_max": HOST_OTHER_CPU_MAX, "write_ambiguous_max": WRITE_AMBIGUOUS_MAX, "warmup_drop_max": WARMUP_DROP_MAX},
         "sse": sse, "warmup": warm, "consistency_grace_s": CONSISTENCY_GRACE_S, "stats_s": STATS_S, "quiet_max_s": QUIET_MAX_S,
         "k6": {"script": "k6/ADR-019/scenarios/map19.js", "env": k6env, "est_s": round(est)},
         "order": {"seq": next((q for q, rr, cc in order(stage) if (rr, cc) == (rep, cell)), None) if stage in CAMPAIGN_STAGES else None},

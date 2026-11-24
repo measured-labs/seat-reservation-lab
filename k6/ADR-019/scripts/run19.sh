@@ -221,8 +221,16 @@ hreason() { grep -qxF "$1" "$HREASONS" 2>/dev/null || echo "$1" >> "$HREASONS"; 
 snap19() { python3 -I "$S19/summarize19.py" --snap "$BASE_URL" > "$DIR/snap-$1.json" 2>>"$DIR/errors.log" < /dev/null || { rm -f "$DIR/snap-$1.json"; hreason app-snap-failed; }; }
 # 관측(Q/A 41 — 판정에 쓰지 않음): JIT 컴파일 시간 스냅숏(예열 전 · 예열 뒤 시드 전) — 실패해도 무효 사유를 남기지 않는다(summarize19 jit.missing)
 snapjit19() { python3 -I "$S19/summarize19.py" --snap "$BASE_URL" jvm.compilation.time > "$DIR/snap-jit-$1.json" 2>>"$DIR/errors.log" < /dev/null || rm -f "$DIR/snap-jit-$1.json"; }
+gclog19() {   # 관측(Q/A 42 · CS-1 — 판정 무관): 앱 GC 로그(/dev/shm/gc.log — ADR-009 compose JAVA_TOOL_OPTIONS -Xlog:gc*,safepoint)를 회차 폴더로(gc.log.gz).
+  # 읽기만 · 이 프로젝트 앱 컨테이너에만(상주 컨테이너에는 명령을 보내지 않는다) · 실패해도 무효 사유를 남기지 않는다(summarize19 gc.missing)
+  local rc
+  remote "docker exec ${PROJECT19}-app-1 cat /dev/shm/gc.log" 2>>"$DIR/errors.log" < /dev/null | gzip > "$DIR/gc.log.gz"
+  rc=${PIPESTATUS[0]}
+  echo "gc pipe=$rc bytes=$(zcat "$DIR/gc.log.gz" 2>/dev/null | wc -c)" >> "$DIR/logs-status.txt"
+}
 logs19() {
   local c rc1 rc2 nstart
+  gclog19
   for c in app db redis; do
     remote "docker logs --since '$STARTED' ${PROJECT19}-$c-1 2>&1" < /dev/null | gzip > "$DIR/$c.log.gz"
     rc1=${PIPESTATUS[0]} rc2=${PIPESTATUS[1]}
@@ -272,8 +280,19 @@ host_line19() {   # .164 호스트 감시 한 줄(Q/A 37 · 하네스 리뷰 루
     | jq -Rsc --argjson t "$t" 'split("\n") | map(select(length > 0)) | {t_ms: $t, stat: (.[0] // null), ncpu: (.[1] // null),
         ctrs: [.[2:][] | (fromjson? // empty) | {Name, CPUPerc}]}' 2>/dev/null
 }
+throttle_line19() {   # 인자: 앱 · DB 컨테이너 전체 ID — 관측(Q/A 42 · CS-1 — 판정 무관): cgroup v2 cpu.stat(usage_usec · nr_periods · nr_throttled · throttled_usec) 한 줄
+  # → timeline-throttle.jsonl {t_ms, raw}(summarize19 throttle_parse). 호스트의 cgroup 파일을 읽기만 한다(컨테이너 안에서 명령을 돌리지 않음 — 앱 CPU를 먹지 않게) ·
+  # 경로 = systemd 드라이버 /sys/fs/cgroup/system.slice/docker-<ID>.scope · cgroupfs 드라이버 /sys/fs/cgroup/docker/<ID>(.164 확인은 메인 — 못 찾으면 결측 표시만)
+  local t cmd="" r id; t=$(nowms)
+  for r in app db; do
+    id=$([[ "$r" == app ]] && echo "$1" || echo "$2")
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || { cmd+="echo '== $r'; "; continue; }
+    cmd+="echo '== $r'; for c in /sys/fs/cgroup/system.slice/docker-$id.scope/cpu.stat /sys/fs/cgroup/docker/$id/cpu.stat; do if [ -r \$c ]; then echo \"path \$c\"; cat \$c; break; fi; done; "
+  done
+  remote "$cmd" 2>>"$DIR/.throttle.err" < /dev/null | jq -Rsc --argjson t "$t" '{t_ms: $t, raw: .}' 2>/dev/null
+}
 start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상주 컨테이너는 보지 않는다) · k6 PC 5초(실행한 k6의 PID 파일 K6_PIDF — k6pid_line19) ·
-                    # 호스트 감시(host_line19 — 호스트 전체 · 측정 밖 컨테이너 CPU 읽기만 · Q/A 37)
+                    # 호스트 감시(host_line19 — 호스트 전체 · 측정 밖 컨테이너 CPU 읽기만 · Q/A 37) · CPU 스로틀(throttle_line19 — 앱 · DB cpu.stat 읽기만 · Q/A 42 관측)
   ( while :; do
       t=$(nowms)
       remote "docker stats --no-stream --format '{{json .}}' ${PROJECT19}-app-1 ${PROJECT19}-db-1 ${PROJECT19}-redis-1" 2>>"$DIR/.stats.err" < /dev/null \
@@ -286,6 +305,11 @@ start_stats19() {   # docker stats 1초(이 프로젝트 컨테이너만 — 상
     done ) > /dev/null 2>&1 < /dev/null & echo $!
   ( while :; do
       host_line19 >> "$DIR/timeline-host.jsonl"
+      sleep "$(P .stats_s)"
+    done ) > /dev/null 2>&1 < /dev/null & echo $!
+  ( ids=($(remote "docker inspect -f '{{.Id}}' ${PROJECT19}-app-1 ${PROJECT19}-db-1" 2>>"$DIR/.throttle.err" < /dev/null))
+    while :; do
+      throttle_line19 "${ids[0]:-}" "${ids[1]:-}" >> "$DIR/timeline-throttle.jsonl"
       sleep "$(P .stats_s)"
     done ) > /dev/null 2>&1 < /dev/null & echo $!
 }

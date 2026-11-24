@@ -15,7 +15,9 @@ Q/A 31 판정 — 최소 D 추정 코어 · 헛선점 상한 · 동률 규칙 ·
 하네스 리뷰 루프 3(M1~M8 · Q/A 36~38 · F1 — 계획 대조 · 헛선점 결측 = 판정 불가 · 정합성 필수 키 · 겹친 쓰기 = 모호 · SSE 파싱 예외 · PC 메모리 창 ·
 좌석 맵 필드 다섯 · 클라이언트 시간 합 = 상한 근사 · 최대 계단 일부 어김 표지 · 호스트 감시 · 헛선점 +4%p · T 400 표기) ·
 하네스 리뷰 루프 4(P1~P7 · Q/A 41 — 재개 때 기존 결함 = exit 9 · 선점 기록 누락 · 모호 좌석의 화면 나이 제외 · 지표 조회 실패 = 결측 · 일부 회차 통과 = 사람 확인 ·
-SSE 열기 창 표본 덮개 · 못 읽은 측정 밖 컨테이너 · 예열 = 잰 부하 · JIT · warm_ratio 관측)."""
+SSE 열기 창 표본 덮개 · 못 읽은 측정 밖 컨테이너 · 예열 = 잰 부하 · JIT · warm_ratio 관측) ·
+하네스 리뷰 루프 5(codex 1~3 · Opus 1 · 2 · OQ2 · OQ4 · Q/A 42 — 예열 실제 부하 · 측정 밖 CPU 전부 못 읽음 · SSE 창 시각 · 최대 계단만 모두 어김 표지 ·
+겹친 쓰기 구간 제외 · 과부하 회차 지표 결측 · T 300 · GC · 스로틀 관측)."""
 import copy
 import gzip
 import json
@@ -236,8 +238,8 @@ def budget():
     b = plan19.budget()
     eq(b["problems"], [])
     r = b["stages"]["resource"]
-    # T 400 > 170 → identity 6방식(none-identity + bytes-identity 5) × 3회 = 18자리는 최대 계단 1회 · 나머지 33자리는 2(첫 계단 통과 + 최대) ~ 5(계단 전부)
-    eq((plan19.T_RATE, plan19.D_RATE), (400, 40_000), "Q/A 30 · 34")
+    # T 300 > 170 → identity 6방식(none-identity + bytes-identity 5) × 3회 = 18자리는 최대 계단 1회 · 나머지 33자리는 2(첫 계단 통과 + 최대) ~ 5(계단 전부)
+    eq((plan19.T_RATE, plan19.D_RATE), (300, 40_000), "Q/A 30 · 42")
     eq((r["slots"], r["net_bound_slots"], r["runs_min"], r["runs_max"]), (51, 18, 18 + 33 * 2, 18 + 33 * 5))   # 84 · 183
     eq(r["net_bound_cells"], ["none-identity", "ttl1-bytes-identity", "ttl5-bytes-identity", "redis1-bytes-identity", "redis5-bytes-identity", "event-bytes-identity"])
     one = plan19.render("resource", "none-gzip", 1, cpus=1)["est_s"]
@@ -247,7 +249,7 @@ def budget():
     eq(plan19.CPU_MAX_ALLOWED, 10, ".164 16스레드 − DB 4 − Redis 1 − 여유 1")
     for name, val, want in (("CPU_STEPS", [1, 2, 4, 8, 12], "최대 계단 12 > 허용 10"), ("CPU_STEPS", [2, 1, 10], "오름차순"),
                             ("RES_S", 270, "자원 계단 부하"), ("TFIND_STEPS", [10, 20, 30, 40, 50, 60, 70, 80, 90], "T 찾기 부하"), ("T_RATE", 0, "양수"),
-                            ("D_RATE", 300, "필요 부하 D")):
+                            ("D_RATE", 200, "필요 부하 D")):
         old = getattr(plan19, name)
         try:
             setattr(plan19, name, val)
@@ -266,7 +268,7 @@ def net_bound_cells():
     eq(plan19.ladder_of("none-identity"), [10])
     eq(plan19.ladder_of("none-gzip"), [1, 2, 4, 8, 10])
     eq(plan19.ladder_of("none-identity", [2, 6]), [6])
-    assert "280MB/s" in plan19.net_bound_reason() and "1Gbps" in plan19.net_bound_reason(), plan19.net_bound_reason()
+    assert "210MB/s" in plan19.net_bound_reason() and "1Gbps" in plan19.net_bound_reason(), plan19.net_bound_reason()
     old = plan19.T_RATE
     try:
         plan19.T_RATE = 150                                     # T가 한도 안이면 identity 셀도 계단을 오른다
@@ -420,7 +422,8 @@ CASES = [("ok", "valid"), ("", "harness"), ("invalid:k6-conn-error,cond-config-m
          ("invalid:pc-link-down", "env"), ("invalid:pc-mem-low", "env"), ("invalid:pc-link-missing", "harness"), ("defect:consistency", "defect"),
          ("invalid:summarize-failed", "harness"), ("invalid:k6-send-lag", "env"), ("invalid:k6-cpu-saturated,stats-sparse", "env"),
          ("invalid:sse-conn-error", "env"), ("invalid:sse-client-error", "harness"), ("invalid:stats-sparse,pc-sample-sparse", "harness"),
-         ("invalid:host-busy,host-sample-sparse", "env"), ("invalid:plan-mismatch", "harness"), ("invalid:consistency-unreadable", "harness")]
+         ("invalid:host-busy,host-sample-sparse", "env"), ("invalid:host-unreadable", "env"), ("invalid:warmup-short", "harness"),
+         ("invalid:sse-window-missing", "harness"), ("invalid:plan-mismatch", "harness"), ("invalid:consistency-unreadable", "harness")]
 
 
 @test
@@ -459,11 +462,11 @@ def _iso(ms):
     return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc).isoformat()
 
 
-def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None):
+def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None, cpus=None):
     """손으로 짠 회차 폴더 — resource: 앱 CPU 1 · 부하 30/s × 20초 · 앞 5초 제외 · 표본 1/10 / tfind: 10 · 20/s × 20초 / sse: 연결 3 · 쓰기 20초.
     쓰기: 선점 3(201 2 · 409 1) · 해제 1 · Redis 실패 2 → 7(op get 5). 시각 = T0 기준(부하 창 T0 − 300 ~ 부하 끝 + 500) ·
     docker stats 1초 · PC 표본 5초(T0 − 100초 ~ T0 + 100초) · 표본 · 고르는 맵 행은 예정 송신(ss + it ÷ 도착률)보다 2 · 1ms 뒤에 보냄."""
-    cpus = 1 if stage == "resource" else None
+    cpus = (cpus or 1) if stage == "resource" else None
     over = ({"rate": 30, "resS": 20, "resWarmS": 5, "sampleEvery": 10, "decodeSamples": 2} if stage == "resource"
             else {"steps": [10, 20], "stepS": 20, "stepWarmS": 5} if stage == "tfind" else {"sseConns": 3, "sseWriteS": 20})
     plan = plan19.render(stage, cell, 1, cpus=cpus, over=over)
@@ -517,6 +520,10 @@ def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None):
     (d / "snap-after.json").write_text(json.dumps({"seat.seatmap.redis.failures": {"COUNT": 7.0}, "seat.seatmap.redis.failures{op:get}": {"COUNT": 5.0}}))
     if stage == "resource":
         (d / "decode.json").write_text(json.dumps({"samples": 2, "decode_ms_p50": 18.0, "decode_ms_p99": 22.0, "wire_bytes_p50": 54000, "shape_errors": []}))
+    (d / "warmup").mkdir()   # 예열 k6 요약(루프 5 codex 1) — 계획(잰 부하 × 30초) 그대로 보냄 · 누락 0
+    wn = round(plan["warmup"]["rate"] * plan["warmup"]["s"])
+    (d / "warmup" / "k6-summary.json").write_text(json.dumps({"metrics": {"iterations{scenario:view0}": {"values": {"count": wn}},
+                                                                        "dropped_iterations{scenario:view0}": {"values": {"count": 0}}}}))
     if tweak:
         tweak(d)
     return d
@@ -741,7 +748,8 @@ def resource_table_climbs():
         eq("note" in n["per_c"]["1"], False)
         eq((n["at_max"]["measured"], n["at_max"]["pass"], n["at_max"]["view_p99"], n["at_max"]["view_p99_range"]), (3, 3, 100.0, [100.0, 300.0]))
         eq((n["rate"], "rate_note" in n), (None, False))   # 다른 부하의 회차는 계획 대조로 빠진다(루프 3 codex 1 — m1)
-        eq((n["c_t"], n["d_est_cores"], n["ct_status"], n["network_bound"]), (10, 1000.0, "ok", False))   # 10 × 40000 ÷ 400(계획 T)
+        eq((n["c_t"], n["ct_status"], n["network_bound"]), (10, "ok", False))
+        near(n["d_est_cores"], 10 * 40000 / 300)   # 10 × 40000 ÷ 300(계획 T)
         assert n["est_note"].startswith("추정"), n["est_note"]
         o = t["ttl1-objects"]
         eq((o["state"], o["nonmonotonic_reps"], o["needed_by_rep"]), ("incomplete", [1], [1, None, None]))
@@ -758,7 +766,7 @@ def resource_table_climbs():
 def cell_estimate_rules():
     ce = summarize19.cell_estimate
     eq((ce("ok", 4, 500.0, False)["c_t"], ce("ok", 4, 500.0, False)["d_est_cores"]), (4, 320.0))      # 4 × 40000 ÷ 500
-    eq(ce("ok", 10, None, False)["d_est_cores"], 1000.0, "잰 부하 없음 → 계획 T(10 × 40000 ÷ 400)")
+    near(ce("ok", 10, None, False)["d_est_cores"], 10 * 40000 / 300, msg="잰 부하 없음 → 계획 T(10 × 40000 ÷ 300)")
     eq((ce("ok", None, 500.0, False)["c_t"], ce("ok", None, 500.0, False)["d_est_cores"], ce("ok", None, 500.0, False)["ct_status_text"]),
        (None, None, "최대 계단 실패 — D 추정 불가"))
     eq((ce("incomplete", None, 50.0, False)["ct_status_text"], ce("stuck", 4, 500.0, False)["d_est_cores"]), ("계단 미완", None))
@@ -853,10 +861,11 @@ def campaign_resource_and_tfind_cli():
         (root / "plan.json").write_text(json.dumps({"stage": "resource"}))
         out = summarize19.campaign(root)
         t = out["table"]
-        eq((out["decision"]["rule"], out["decision"]["best"], out["decision"]["d_est_cores"], out["decision"]["multiple"]["value"]),
-           ("least-d-cores", "none-gzip", 100.0, 1.0))                                                   # 1 × 40000 ÷ 400(rate 없음 → 계획 T)
+        eq((out["decision"]["rule"], out["decision"]["best"], out["decision"]["multiple"]["value"]), ("least-d-cores", "none-gzip", 1.0))
+        near(out["decision"]["d_est_cores"], 40000 / 300)                                                 # 1 × 40000 ÷ 300(rate 없음 → 계획 T)
         eq(t["none-gzip"]["per_c"]["4"]["skipped_reps"], [1, 2, 3])
-        eq((t["ttl1-objects"]["needed"], t["ttl1-objects"]["c_t"], t["ttl1-objects"]["d_est_cores"]), (10, 10, 1000.0))   # 10 × 40000 ÷ 400(rate 없음 → 계획 T)
+        eq((t["ttl1-objects"]["needed"], t["ttl1-objects"]["c_t"]), (10, 10))
+        near(t["ttl1-objects"]["d_est_cores"], 10 * 40000 / 300)   # 10 × 40000 ÷ 300(rate 없음 → 계획 T)
         ni = t["none-identity"]
         eq((ni["state"], ni["needed"], ni["c_t"], ni["d_est_cores"], ni["network_bound"], ni["per_c"]["1"]["measured"], ni["per_c"]["1"]["note"]),
            ("ok", 10, None, None, True, 0, summarize19.NET_NOTE), "c1 결과 폴더가 있어도 네트워크에 막힌 셀은 최대 계단만 본다")
@@ -864,7 +873,7 @@ def campaign_resource_and_tfind_cli():
         eq(summarize19.next_action(root, 1, "none-identity"), "done net_bound:1,2,4,8")
         eq(json.loads((root / "campaign19.json").read_text())["decision"]["best"], "none-gzip")
         txt = "\n".join(summarize19.table_text(out))
-        for want in ("| none-identity | ok | 10,10,10 | 네트워크에 막힘 | - |", "| none-gzip | ok | 1,1,1 | 1 | 100(추정) |", "자원 배수 none-gzip: 1.00배", "D 40000/s"):
+        for want in ("| none-identity | ok | 10,10,10 | 네트워크에 막힘 | - |", "| none-gzip | ok | 1,1,1 | 1 | 133.3(추정) |", "자원 배수 none-gzip: 1.00배", "D 40000/s"):
             assert want in txt, (want, txt)
         r = subprocess.run([sys.executable, str(HERE / "summarize19.py"), "--campaign", str(root)], capture_output=True, text=True)
         eq(r.returncode, 0, r.stderr)
@@ -1211,7 +1220,7 @@ def qa32_identity_measured_below_wire():
             put(tmp, "none-identity", 10, r, ["ok"], passed=True, rate=150.0, false_hold=0.3)
         row = summarize19.resource_table(tmp)["none-identity"]
         eq((row["ct_status"], row["d_est_cores"], row["rate"]), ("net-bound", None, 150.0))
-        assert "잰 부하 150/s" in row["rate_note"] and "T 400/s에서는 네트워크에 막힘(계산" in row["rate_note"], row["rate_note"]
+        assert "잰 부하 150/s" in row["rate_note"] and "T 300/s에서는 네트워크에 막힘(계산" in row["rate_note"], row["rate_note"]
         assert "150/s" in row["verdict"], row["verdict"]
 
 
@@ -1253,8 +1262,10 @@ def k14_campaign_simulate_end_to_end():
         eq(len([x for x in log.splitlines() if " RUN " in x]), 94)
         c = json.loads((root / "campaign19.json").read_text())
         t, d = c["table"], c["decision"]
-        eq((t["none-gzip"]["needed_by_rep"], t["none-gzip"]["c_t"], t["none-gzip"]["d_est_cores"]), ([4, 4, 4], 4, 400.0))   # 4 × 40000 ÷ 400
-        eq((t["ttl1-bytes-gzip"]["ct_status"], t["ttl1-bytes-gzip"]["nonmonotonic_reps"], t["ttl1-bytes-gzip"]["d_est_cores"]), ("ok", [3], 100.0))   # Q/A 36 — 일부 회차 = 표지
+        eq((t["none-gzip"]["needed_by_rep"], t["none-gzip"]["c_t"]), ([4, 4, 4], 4))
+        near(t["none-gzip"]["d_est_cores"], 4 * 40000 / 300)   # 4 × 40000 ÷ 300
+        eq((t["ttl1-bytes-gzip"]["ct_status"], t["ttl1-bytes-gzip"]["nonmonotonic_reps"]), ("ok", [3]))   # Q/A 36 — 일부 회차 = 표지
+        near(t["ttl1-bytes-gzip"]["d_est_cores"], 40000 / 300)
         eq(t["ttl1-bytes-gzip"]["max_step_flag"], "최대 계단 어김 — 단조 아님(rep [3])")
         eq((t["event-objects"]["state"], t["event-objects"]["per_c"]["1"]["stuck_reps"]), ("stuck", [1]))
         eq((t["redis1-objects"]["needed_by_rep"], t["redis1-objects"]["c_t"]), ([1, 1, 1], 1))
@@ -1585,7 +1596,7 @@ def l11_noncandidate_stuck_is_provisional():
 def m1_plan_mismatch_is_not_mixed():
     """codex 1: 계단 상태는 회차의 plan.json · meta.json을 고정 계획(plan19.render)과 대조한다 — 스모크 · 다른 부하 · 길이 · 셀 · CPU · rep = plan-mismatch(하네스)."""
     with tempfile.TemporaryDirectory() as r:                       # codex 재현: rep1만 100/s(스모크)로 통과
-        for rep, rate in ((1, 100.0), (2, 400.0), (3, 400.0)):
+        for rep, rate in ((1, 100.0), (2, 300.0), (3, 300.0)):
             put(r, "none-gzip", 1, rep, ["ok"], passed=True, rate=rate)
             put(r, "none-gzip", 10, rep, ["ok"], passed=True, rate=rate)
         row = summarize19.resource_table(r)["none-gzip"]
@@ -1814,7 +1825,8 @@ def qa36_partial_top_fail_is_flagged_not_dropped():
             put(tmp, "ttl5-bytes-gzip", 10, rep, ["ok"], passed=False)          # 모든 회차가 최대 계단 어김
         t = summarize19.resource_table(tmp)
         r = t["ttl1-bytes-gzip"]
-        eq((r["ct_status"], r["needed"], r["c_t"], r["d_est_cores"], r["top_fail_reps"], r["nonmonotonic_reps"]), ("ok", 1, 1, 100.0, [2], [2]))
+        eq((r["ct_status"], r["needed"], r["c_t"], r["top_fail_reps"], r["nonmonotonic_reps"]), ("ok", 1, 1, [2], [2]))
+        near(r["d_est_cores"], 40000 / 300)
         eq(r["max_step_flag"], "최대 계단 어김 — 단조 아님(rep [2])")
         r5 = t["ttl5-bytes-gzip"]
         eq((r5["ct_status"], r5["c_t"], r5["d_est_cores"], r5["top_fail_reps"]), ("max-fail", None, None, [1, 2, 3]))
@@ -2035,7 +2047,8 @@ def p5_partial_no_common_pass_needs_human():
                 put(tmp, "ttl1-bytes-gzip", c, rep, ["ok"], passed=rep != 2)
         r = summarize19.resource_table(tmp)["ttl1-bytes-gzip"]
         eq((r["ct_status"], r["needed_by_rep"], r["top_fail_reps"]), ("no-common-pass", [1, None, 1], [2]))
-        eq(r["partial_pass"], {"min_c": 1, "d_est_cores": 100.0, "reps": [1, 3]})
+        eq((r["partial_pass"]["min_c"], r["partial_pass"]["reps"]), (1, [1, 3]))
+        near(r["partial_pass"]["d_est_cores"], 40000 / 300)
         line = next(x for x in summarize19.table_text({"table": {"ttl1-bytes-gzip": r}, "ladder": L5, "decision": {"rule": "incomplete", "rejected": {}}})
                     if x.startswith("| ttl1-bytes-gzip |"))
         assert "일부 회차 통과" in line, line
@@ -2067,7 +2080,8 @@ def p6_sse_open_window_coverage():
 
 @test
 def p7_host_unreadable_other_container_is_dropped():
-    """Opus 3: 측정 밖 컨테이너 CPU를 못 읽으면(CPUPerc '--') 그 컨테이너만 빼고 unreadable 수를 기록 · 이 프로젝트 컨테이너를 못 읽을 때만 표본을 버림."""
+    """Opus 3: 측정 밖 컨테이너 CPU를 못 읽으면(CPUPerc '--') 그 컨테이너만 빼고 unreadable 수를 기록 · 이 프로젝트 컨테이너를 못 읽을 때만 표본을 버림.
+    루프 5 codex 2: 판정 구간 내내 측정 밖을 하나도 못 읽으면 상한 판정 불가 = host-unreadable(환경 — 일부만 못 읽는 경우는 r5_q2)."""
     def dash(name):
         def tw(d):
             p = d / "timeline-host.jsonl"
@@ -2080,7 +2094,7 @@ def p7_host_unreadable_other_container_is_dropped():
         return tw
     with tempfile.TemporaryDirectory() as tmp:
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", tweak=dash("llm-x-1")))
-        eq(status, "ok", out.get("reasons"))
+        eq(status, "invalid:host-unreadable", out.get("reasons"))
         hw = out["host"]["windows"][0]
         near(hw["other_cpu_mean"], 0.0)
         eq(hw["unreadable"] > 0 and hw["unreadable"] == hw["n"], True, hw)
@@ -2090,14 +2104,14 @@ def p7_host_unreadable_other_container_is_dropped():
 
 @test
 def qa41_warmup_matches_measured_rate():
-    """Q/A 41: 예열 조회 도착률 = 그 셀의 잰 부하(T 400/s · identity 셀 150/s) · 30초 · 쓰기 5/s 그대로 · 판정 제외 구간 20초 · T 400 유지."""
-    eq((plan19.T_RATE, plan19.RES_WARM_S, plan19.WARMUP), (400, 20, {"s": 30, "w": 5}))
-    for cell, rate in (("none-gzip", 400), ("ttl1-objects", 400), ("none-identity", 150), ("event-bytes-identity", 150)):
+    """Q/A 41: 예열 조회 도착률 = 그 셀의 잰 부하(T · identity 셀 150/s) · 30초 · 쓰기 5/s 그대로 · 판정 제외 구간 20초(Q/A 42로 T 300에도 그대로)."""
+    eq((plan19.T_RATE, plan19.RES_WARM_S, plan19.WARMUP), (300, 20, {"s": 30, "w": 5}))
+    for cell, rate in (("none-gzip", 300), ("ttl1-objects", 300), ("none-identity", 150), ("event-bytes-identity", 150)):
         w = plan19.render("resource", cell, 1, cpus=1 if not plan19.net_bound(cell) else 10)["warmup"]
         eq(w, {"rate": rate, "s": 30.0, "w": 5}, cell)
     eq(plan19.render("resource", "none-gzip", 1, cpus=1, over={"rate": 300})["warmup"]["rate"], 300, "스모크 --over rate면 그 부하로 예열")
-    eq(plan19.render("sse", "sse500", 1)["warmup"]["rate"], 400)
-    eq(plan19.render("tfind", "none-gzip", 1)["warmup"]["rate"], 400)
+    eq(plan19.render("sse", "sse500", 1)["warmup"]["rate"], 300)
+    eq(plan19.render("tfind", "none-gzip", 1)["warmup"]["rate"], 300)
     eq(plan19.render("resource", "none-gzip", 1, cpus=1)["warm_s"], 20.0)
     src = (HERE / "run19.sh").read_text()
     assert src.index("snapjit19 prewarm") < src.index("env \"${K6_RUN[@]}\" CLOCK_OFFSET_MS=0") < src.index("snapjit19 warmed") < src.index("RESET_TIMEOUT=600 reset_with_retry")
@@ -2210,17 +2224,237 @@ def p4c_metrics_missing_only_judged_metrics():
     eq(summarize19.app_metric_delta(b3, after)["_missing"], [], "부하 전에 없던 태그 = 0에서 증가(결측 아님)")
 
 
+# ---- 하네스 리뷰 루프 5(codex 1~3 · Opus 1 · 2 · OQ2 · OQ4 · Q/A 42 — T 300 · GC · 스로틀 관측) -----------------------------------------------
+def _warm_sum(it, drop):
+    return lambda d: (d / "warmup" / "k6-summary.json").write_text(json.dumps({"metrics": {
+        "iterations{scenario:view0}": {"values": {"count": it}}, "dropped_iterations{scenario:view0}": {"values": {"count": drop}}}}))
+
+
+@test
+def r5_q1_warmup_short_is_invalid():
+    """codex 1: 예열 k6 요약의 계획 대비 실제 반복 · 누락을 검사 · 기록(summary.warmup) — 최대 계단(sse · tfind 포함) 회차의 예열 누락 비율 > WARMUP_DROP_MAX = warmup-short
+    (통과 회차는 하네스 무효 · 기준을 어긴 과부하 회차는 overload_tolerated) · 최대 계단 아래는 기록만(작은 앱 CPU는 JIT 컴파일이 예열 CPU를 먹어 누락이 정상 —
+    smoke19-164c ttl1-bytes-gzip c2 예열 누락 90%에도 통과) · 예열 요약 없음 = warmup-summary-missing."""
+    eq(plan19.WARMUP_DROP_MAX, 0.15)
+    with tempfile.TemporaryDirectory() as tmp:
+        planned = 30 * 30   # make_rep: 예열 = 잰 부하 30/s × 30초
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", cpus=10, tweak=_warm_sum(planned // 2, planned // 2)))
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+        eq(summarize19.kind_of(status), "harness")
+        w = out["warmup"]
+        eq((w["planned"], w["iterations"], w["dropped"], w["checked"], w["short"]), (planned, planned // 2, planned // 2, True, True))
+        near(w["drop_frac"], 0.5)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", cpus=10, tweak=lambda d: (_warm_sum(planned // 2, planned // 2)(d), _slow(d))))
+        eq((status, out["overload_tolerated"]), ("ok", ["warmup-short"]), out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=_warm_sum(20, planned - 20)))   # 앱 CPU 1(최대 계단 아래) — 기록만
+        eq((status, out["warmup"]["checked"], out["warmup"]["short"]), ("ok", False, False), out.get("reasons"))
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/d", cpus=10, tweak=_warm_sum(planned - 90, 90)))   # 10% ≤ 15%
+        eq(status, "ok", out.get("reasons"))
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/e", cpus=10, tweak=lambda d: (d / "warmup" / "k6-summary.json").unlink()))
+        eq(status, "invalid:warmup-summary-missing")
+        out, status = summarize19.rep_summary(make_sse(f"{tmp}/f", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=_warm_sum(6000, 6000)))
+        eq(status, "invalid:warmup-short", out.get("reasons"))
+
+
+@test
+def r5_q2_host_other_all_unreadable_is_env_invalid():
+    """codex 2 · Opus OQ4: 판정 구간 동안 측정 밖 컨테이너 CPU를 하나도 못 읽으면(읽은 값 0 · 못 읽은 값 > 0) 상한 판정 불가 = 환경 무효 host-unreadable(재측정) ·
+    일부만 못 읽으면 그 컨테이너만 빼고 수를 기록(ok) · 측정 밖 컨테이너가 없으면(로컬) 읽을 것이 없어 ok."""
+    def edit(fn):
+        def tw(d):
+            p = d / "timeline-host.jsonl"
+            xs = [json.loads(x) for x in p.read_text().splitlines()]
+            for i, x in enumerate(xs):
+                fn(i, x)
+            p.write_text("\n".join(json.dumps(x) for x in xs) + "\n")
+        return tw
+
+    def all_dash(i, x):
+        for c in x["ctrs"]:
+            if c["Name"] == "llm-x-1":
+                c["CPUPerc"] = "--"
+
+    def half_dash(i, x):
+        if i % 2:
+            all_dash(i, x)
+
+    def no_other(i, x):
+        x["ctrs"] = [c for c in x["ctrs"] if c["Name"] != "llm-x-1"]
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a", tweak=edit(all_dash)))
+        eq(status, "invalid:host-unreadable", out.get("reasons"))
+        eq(summarize19.kind_of(status), "env")
+        eq(out["host"]["windows"][0]["other_readable"], 0)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=edit(half_dash)))
+        eq(status, "ok", out.get("reasons"))
+        hw = out["host"]["windows"][0]
+        eq(hw["other_readable"] > 0 and hw["unreadable"] > 0, True, hw)
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=edit(no_other)))
+        eq(status, "ok", out.get("reasons"))
+
+
+@test
+def r5_q3_sse_window_required():
+    """codex 3: SSE sse-window.json과 필수 시각(t_start ≤ t_opened ≤ t_write0 ≤ t_write1)을 검증 — 없거나 순서가 틀리면 하네스 무효 sse-window-missing."""
+    def win(**kw):
+        def tw(d):
+            p = d / "sse-window.json"
+            w = json.loads(p.read_text())
+            w.update(kw)
+            p.write_text(json.dumps({k: v for k, v in w.items() if v is not None}))
+        return tw
+    conns = [{"c": 0}, {"c": 1}, {"c": 2}]
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, tw in (("없음", lambda d: (d / "sse-window.json").unlink()), ("t_write1 없음", win(t_write1_ms=None)),
+                         ("순서(쓰기 시작 < 첫 맵)", win(t_write0_ms=T0 - 8000)), ("숫자 아님", win(t_opened_ms="x"))):
+            out, status = summarize19.rep_summary(make_sse(f"{tmp}/{len(name)}{name[:2]}", conns, tweak=tw))
+            eq(status, "invalid:sse-window-missing", f"{name} {out.get('reasons')}")
+        eq(summarize19.kind_of("invalid:sse-window-missing"), "harness")
+
+
+@test
+def r5_q4_all_top_fail_with_lower_pass_is_flagged():
+    """Opus 1: 모든 회차가 최대 계단만 어기고 아래 계단에서는 회차마다 처음 통과가 있음 — Q/A 36대로 후보 제외(max-fail)는 유지하되 verdict는 사실대로
+    ('최대 계단 3회 어김 — 아래 계단 c… 통과 · 단조 아님') · 그 회차별 처음 통과로 계산한 D 추정(최소 c)이 고른 방식 이하이면 needs-human(P5와 같은 처리)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for rep in (1, 2, 3):
+            put(tmp, "ttl5-bytes-gzip", 1, rep, ["ok"], passed=True, false_hold=0.3)
+            put(tmp, "ttl5-bytes-gzip", 10, rep, ["ok"], passed=False, false_hold=0.3)
+        r = summarize19.resource_table(tmp)["ttl5-bytes-gzip"]
+        eq((r["ct_status"], r["c_t"], r["d_est_cores"], r["needed_by_rep"]), ("max-fail", None, None, [1, 1, 1]))
+        assert r["verdict"].startswith("최대 계단 3회 어김 — 아래 계단 c1 · c1 · c1 통과"), r["verdict"]
+        assert "단조 아님" in r["verdict"] and "후보 제외" in r["verdict"], r["verdict"]
+        pp = r["partial_pass"]
+        eq((pp["min_c"], pp["reps"]), (1, [1, 2, 3]))
+        near(pp["d_est_cores"], 40000 / 300)
+        tt = table_of(rate=300.0, none_gzip=(8, 0.30))
+        tt["ttl5-bytes-gzip"].update(r)
+        d = summarize19.decide_resource(tt)
+        eq((d["rule"], d["best"], d["flagged_partial"]), ("needs-human", None, ["ttl5-bytes-gzip"]))
+        eq(d["rejected"]["ttl5-bytes-gzip"], "max-step-fail(최대 계단 실패 — D 추정 불가)", "후보 제외는 그대로")
+        tt = table_of(rate=300.0, none_gzip=(1, 0.30))
+        tt["ttl5-bytes-gzip"].update(r)
+        tt["ttl5-bytes-gzip"]["partial_pass"] = dict(pp, min_c=2, d_est_cores=2 * 40000 / 300)
+        eq((summarize19.decide_resource(tt)["rule"], summarize19.decide_resource(tt)["best"]), ("least-d-cores", "none-gzip"), "D 추정이 고른 방식보다 크면 표지만")
+
+
+@test
+def r5_q5_overlapping_writes_excluded_until_next_write():
+    """Opus 2(메인 재현 hv5repro): 겹친 쓰기(송신 · 응답 구간이 겹침)가 있는 좌석은 겹침 시작부터 다음 겹치지 않는 쓰기의 응답까지 (표본, 좌석) 쌍을
+    늦음 판정에서 빼고 수를 보고(overlap_excluded_pairs) — 선점(0~100) · 해제(1000~1500) ∥ 다른 선점(1100~1200) · 해제(3000~3010)."""
+    ev = stale19.write_events([{"k": "h", "seat": 1, "s": 201, "t0": 0, "t1": 100}, {"k": "r", "seat": 1, "s": 204, "t0": 1000, "t1": 1500},
+                               {"k": "h", "seat": 1, "s": 201, "t0": 1100, "t1": 1200}, {"k": "r", "seat": 1, "s": 204, "t0": 3000, "t1": 3010}])
+    st = stale19.stale([{"t1": 2000, "sold": [1]}], ev)
+    eq((st["late_pairs"], st["overlap_excluded_pairs"], st["touched_pairs"]), (0, 1, 0), "메인 재현 4쓰기 사례 → late 0")
+    st = stale19.stale([{"t1": 500, "sold": [1]}, {"t1": 1300, "sold": []}, {"t1": 3500, "sold": []}, {"t1": 4000, "sold": [1]}], ev)
+    eq((st["late_pairs"], st["overlap_excluded_pairs"], st["touched_pairs"]), (1, 1, 3), "겹침 밖 표본은 그대로 판정(4000의 팔림 = 늦음)")
+
+
+@test
+def r5_q6_metrics_missing_tolerated_when_overloaded():
+    """Opus OQ2: 과부하 회차(처음 어긴 계단부터)의 metrics-missing = overload_tolerated · 통과 회차는 하네스 무효 그대로."""
+    def miss(d):
+        (d / "snap-after.json").write_text(json.dumps({"seat.seatmap.redis.failures": None, "_failed": ["seat.seatmap.redis.failures"]}))
+    with tempfile.TemporaryDirectory() as tmp:
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/a", tweak=miss))
+        eq(status, "invalid:metrics-missing")
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=lambda d: (miss(d), _slow(d))))
+        eq((status, out["overload_tolerated"]), ("ok", ["metrics-missing"]), out.get("reasons"))
+
+
+@test
+def r5_qa42_t300():
+    """Q/A 42: T = 300/s(예열 보강 뒤 400/s 5번 중 2번 부하 중간 순간 피크로 실패 — CS-1) · D 추정 = c × 40000 ÷ 300(표는 소수 첫째 자리) ·
+    INTERFACE · 주석의 T 400 · 280MB/s 표기 없음(이력 문장은 'Q/A 42로 300')."""
+    eq((plan19.T_RATE, plan19.D_RATE), (300, 40_000))
+    eq(plan19.render("resource", "none-gzip", 1, cpus=1)["steps"], [300.0])
+    eq(plan19.render("resource", "none-gzip", 1, cpus=1)["warmup"]["rate"], 300)
+    near(summarize19.cell_estimate("ok", 1, None, False)["d_est_cores"], 40000 / 300)
+    eq(summarize19._cores(40000 / 300), "133.3")
+    eq(summarize19._cores(800.0), "800")
+    files = [HERE.parent / "INTERFACE.md"] + [p for p in sorted(HERE.glob("*")) if p.suffix in (".py", ".sh") and p.name != "selftest19.py"] \
+        + [HERE.parent / "scenarios" / "map19.js"]
+    for p in files:
+        for n, line in enumerate(p.read_text().splitlines(), 1):
+            assert "280MB/s" not in line, (p.name, n, line)
+            if "400/s" in line or "T 400" in line:
+                assert "Q/A 42" in line or "Q/A 41" in line, (p.name, n, line)   # 이력 · 근거 문장만(Q/A 41 · 42와 함께)
+    assert "210MB/s" in (HERE.parent / "INTERFACE.md").read_text()
+
+
+GCLOG = """[2026-11-24T07:17:50.000+0000][10.000s][info][gc,init] Initializing The Z Garbage Collector
+[2026-11-24T07:17:55.000+0000][15.000s][info][gc,start    ] GC(3) Minor Collection (Allocation Rate)
+[2026-11-24T07:17:55.010+0000][15.010s][info][gc,phases   ] GC(3) Y: Pause Mark Start 0.012ms
+[2026-11-24T07:17:55.200+0000][15.200s][info][gc,phases   ] GC(3) Y: Pause Mark End 0.250ms
+[2026-11-24T07:17:55.400+0000][15.400s][info][gc          ] GC(3) Minor Collection (Allocation Rate) 1200M(29%)->300M(7%) 0.400s
+[2026-11-24T07:18:10.000+0000][30.000s][info][gc,start    ] GC(4) Major Collection (Proactive)
+[2026-11-24T07:18:10.050+0000][30.050s][info][gc,phases   ] GC(4) Y: Pause Mark Start (Major) 0.020ms
+[2026-11-24T07:18:11.000+0000][31.000s][info][gc,phases   ] GC(4) O: Pause Mark End 1.500ms
+[2026-11-24T07:18:12.000+0000][32.000s][info][gc          ] GC(4) Major Collection (Proactive) 1500M(37%)->400M(10%) 2.000s
+[2026-11-24T07:20:00.000+0000][140.000s][info][gc          ] GC(9) Minor Collection (Allocation Rate) 1000M(25%)->200M(5%) 0.100s
+"""
+
+
+@test
+def r5_gc_and_throttle_observed():
+    """Q/A 42 · CS-1(판정 무관 — 관측): 회차 끝 앱 컨테이너 /dev/shm/gc.log(gc.log.gz) → gc{cycles{minor, major}, max_pause_ms, in_window[…]}(판정 구간 · 서버 시각 =
+    PC + 시계 차) · timeline-throttle.jsonl(cgroup v2 cpu.stat — 앱 · DB) → throttle{app|db{nr_throttled_delta, throttled_ms_delta, by_window}} · 없으면 missing만(무효 아님) ·
+    run19: gc 로그 · cpu.stat은 이 프로젝트 컨테이너에서만 읽는다(상주 컨테이너에 명령 없음)."""
+    import datetime
+    base = datetime.datetime(2026, 11, 24, 7, 17, 50, tzinfo=datetime.timezone.utc).timestamp() * 1000
+    g = summarize19.gc_summary(GCLOG.splitlines(), [(base + 4000, base + 25_000)])
+    eq((g["missing"], g["cycles"], g["log_cycles"]), (False, {"minor": 1, "major": 1, "other": 0}, {"minor": 2, "major": 1, "other": 0}))
+    near(g["max_pause_ms"], 1.5)
+    eq([x[:3] for x in g["in_window"]], [[base + 5000, base + 5400, "minor"], [base + 20_000, base + 22_000, "major"]])
+    eq(summarize19.gc_summary([], [(0, 1)])["missing"], True)
+
+    def raw(per, thr, usec):
+        return "== app\npath /sys/fs/cgroup/system.slice/docker-a.scope/cpu.stat\nusage_usec 1000\nnr_periods %d\nnr_throttled %d\nthrottled_usec %d\n== db\n" % (per, thr, usec)
+    lines = [{"t_ms": 1000 * i, "raw": raw(10 * i, i // 3, 5000 * (i // 3))} for i in range(0, 30)]
+    th = summarize19.throttle_summary(lines, [(5000, 20000)], (0, 29000))
+    a = th["app"]
+    eq((a["nr_throttled_delta"], a["throttled_ms_delta"], a["nr_periods_delta"]), (9, 45.0, 290))
+    eq((a["by_window"][0]["nr_throttled_delta"], a["by_window"][0]["throttled_ms_delta"]), (5, 25.0))
+    eq((th["db"]["missing"], th["missing"]), (True, ["db"]))
+    eq(summarize19.throttle_summary([], [(0, 1)], (0, 1))["missing"], ["app", "db"])
+    with tempfile.TemporaryDirectory() as tmp:
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/a"))
+        eq((status, out["gc"]["missing"], out["throttle"]["missing"]), ("ok", True, ["app", "db"]), "없으면 결측 표시만")
+
+        def obs(d):
+            with gzip.open(d / "gc.log.gz", "wt") as f:
+                f.write(GCLOG)
+            (d / "timeline-throttle.jsonl").write_text("\n".join(json.dumps({"t_ms": T0 + 1000 * i, "raw": raw(10 * i, i, 1000 * i)}) for i in range(-5, 30)) + "\n")
+        out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=obs))
+        eq((status, out["gc"]["missing"], out["gc"]["log_cycles"]["minor"], out["throttle"]["app"]["missing"]), ("ok", False, 2, False), out.get("reasons"))
+        eq(out["throttle"]["app"]["by_window"][0]["nr_throttled_delta"], 14)   # 판정 구간 T0 + 4700 ~ T0 + 19700(k6 창 T0 − 300 + 앞 5초) 안 표본 i 5 ~ 19
+    src = (HERE / "run19.sh").read_text()
+    fn = src[src.index("throttle_line19() {"):]
+    fn = fn[:fn.index("\n}\n")]
+    assert "cpu.stat" in fn and "docker exec" not in fn and "^[0-9a-f]{64}$" in fn, fn
+    gfn = src[src.index("gclog19() {"):]
+    gfn = gfn[:gfn.index("\n}\n")]
+    assert "docker exec ${PROJECT19}-app-1 cat /dev/shm/gc.log" in gfn, gfn
+    for bad in ("docker kill", "docker stop", "docker restart", "docker rm", "docker update", "docker pause", "docker cp"):
+        assert bad not in fn and bad not in gfn, bad
+    st = src[src.index("start_stats19() {"):src.index("k6env_of() {")]
+    assert "timeline-throttle.jsonl" in st and "${PROJECT19}-app-1 ${PROJECT19}-db-1" in st, st
+    assert src.index("gclog19\n") < src.index("down19 >> \"$DIR/compose.log\" 2>&1 < /dev/null || hreason compose-down-failed\nif")
+
+
 def main():
     ok = 0
-    for fn in TESTS:
+    sel = set(sys.argv[1:])   # 이름을 주면 그 시험만(디버그용 — 기본은 전부)
+    tests = [fn for fn in TESTS if not sel or fn.__name__ in sel]
+    for fn in tests:
         try:
             fn()
             ok += 1
             print(f"통과 {fn.__name__}")
         except (Exception, SystemExit):   # noqa: BLE001 — plan19의 SystemExit도 시험 실패로 센다
             print(f"실패 {fn.__name__}\n{traceback.format_exc()}")
-    print(f"selftest19: 통과 {ok} / {len(TESTS)}")
-    return 0 if ok == len(TESTS) else 1
+    print(f"selftest19: 통과 {ok} / {len(tests)}")
+    return 0 if ok == len(tests) else 1
 
 
 if __name__ == "__main__":
