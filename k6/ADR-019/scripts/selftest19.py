@@ -515,7 +515,7 @@ def make_rep(root, stage="resource", cell="ttl1-objects", tweak=None, cpus=None)
     (d / "k6-window.json").write_text(json.dumps({"t0_ms": t0 - 300, "t1_ms": t0 + load_ms + 500, "exit": 0, "clock_offset_ms_given": 0, "pc_cpus": 24}))
     (d / "timeline-stats.jsonl").write_text("\n".join(json.dumps({"t_ms": t, "Name": f"seatlab-{n}-1", "CPUPerc": f"{c}%", "MemUsage": "100MiB / 2GiB"})
                                                      for t in range(t0 - 100_000, t0 + 100_000, 1000) for n, c in (("app", 200), ("db", 50), ("redis", 1))) + "\n")
-    (d / "timeline-client.jsonl").write_text(_pc_lines(t0 - 100_000, t0 + 100_000))   # PC 표본 5초(k6 3코어 · 측정 밖 0.5코어 — Q/A 44)
+    (d / "timeline-client.jsonl").write_text(_pc_lines(t0 - 100_000, t0 + 100_000, sse=0.0 if stage == "sse" else None))   # PC 표본 5초(k6 3코어 · 측정 밖 0.5코어 — Q/A 44 · sse 단계는 sse19 누적 CPU도)
     (d / "timeline-host.jsonl").write_text(_host_lines(t0 - 100_000, t0 + 100_000))   # 호스트 감시 2초(측정 밖 컨테이너 0.2코어 — Q/A 37)
     (d / "snap-before.json").write_text(json.dumps({"seat.seatmap.redis.failures": {"COUNT": 2.0}}))
     (d / "snap-after.json").write_text(json.dumps({"seat.seatmap.redis.failures": {"COUNT": 7.0}, "seat.seatmap.redis.failures{op:get}": {"COUNT": 5.0}}))
@@ -1847,9 +1847,9 @@ def qa36_partial_top_fail_is_flagged_not_dropped():
         eq((d["rule"], d["best"]), ("least-d-cores", "ttl1-bytes-gzip"), "표지 없는 방식은 그대로")
 
 
-def _pc_lines(t_from, t_to, other=0.5, k6=300, step=5000, ncpu=24, stat=True, sse=None, ticks=False):
+def _pc_lines(t_from, t_to, other=0.5, k6=300, step=5000, ncpu=24, stat=True, sse=None, ticks=True):
     """timeline-client.jsonl 줄(PC 표본 — Q/A 44): /proc/stat 첫 cpu 줄(ncpu 코어 · 100 jiffies/s) · ncpu · k6_pcpu(%) — 표본 사이 PC 바쁨 = k6/100 + sse + other 코어.
-    ticks = True면 k6 · sse19 누적 CPU(utime + stime jiffies — k6_ticks · sse_ticks)도 적는다. stat = False면 /proc/stat 칸 없음(164i까지의 형식)."""
+    ticks = True(기본)면 k6 · sse19 누적 CPU(utime + stime jiffies — k6_ticks · sse_ticks)도 적는다(재점검 PC 1 — 누적 CPU가 없으면 k6 창 안 구간은 결측). stat = False면 /proc/stat 칸 없음(164i까지의 형식)."""
     out, busy, idle, kt, st = [], 0, 0, 0, 0
     per = step // 10   # 표본 간격 동안 코어 하나의 jiffies
     for t in range(t_from, t_to, step):
@@ -1881,7 +1881,7 @@ def qa44_pc_other_cpu_is_env_invalid():
         near(w["other_cpu_mean"], 0.5, tol=1e-6)
         near(w["busy_mean"], 3.5, tol=1e-6)
         near(w["k6_mean"], 3.0, tol=1e-6)
-        eq((w["n"], out["pc"]["limit"]), (3, 2.0))
+        eq((w["n"], w["n_missing"], w["max_gap_ms"], out["pc"]["limit"]), (2, 0, 4700, 2.0))   # 창 [T0 + 4.7초, + 19.7초] — 두 끝이 창 안인 구간 5 ~ 10 · 10 ~ 15초(재점검 PC 3)
         near(out["pc"]["other_cpu_mean"], 0.5, tol=1e-6)
         # (b) 측정 밖 5코어 · 계단 어김(과부하) — 과부하 허용 대상이 아니다
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=lambda d: (_slow(d), pc(other=5.0)(d))))
@@ -1929,9 +1929,126 @@ def qa44_pc_other_cpu_is_env_invalid():
         assert bad not in fn.replace("kill -0", ""), bad
 
 
+def _pc_seq(times, other, k6=0.0, sse=None, ncpu=24, k6_start=7, sse_start=9):
+    """pc_check 직접 입력(재점검 PC 1 ~ 5): 표본 시각 times(ms) · 구간(앞 표본 ~ 이 표본)마다 코어 수 other · k6 · sse(수 하나 또는 구간마다 목록 — 길이 len(times) − 1).
+    PC는 100 jiffies/s · 누적 틱은 0에서 시작 · 시작 시각 칸(k6_start · sse_start)은 고정. sse = None이면 sse_ticks null. ncpu = 수 또는 표본마다 목록."""
+    def at(v, i):
+        return v[i] if isinstance(v, list) else v
+    out, busy, idle, kt, st = [], 0, 0, 0, 0
+    for i, t in enumerate(times):
+        nc = at(ncpu, i)
+        if i:
+            per = (t - times[i - 1]) / 10   # 구간 동안 코어 하나의 jiffies
+            on = at(other, i - 1) + at(k6, i - 1) + (at(sse, i - 1) or 0)
+            busy += round(on * per)
+            idle += round((nc - on) * per)
+            kt += round(at(k6, i - 1) * per)
+            st += round((at(sse, i - 1) or 0) * per)
+        out.append({"t": _iso(t), "k6_pcpu": 1, "mem_avail_kb": 1, "stat": f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0", "ncpu": nc,
+                    "k6_ticks": kt, "k6_start": k6_start, "sse_ticks": st if sse is not None else None, "sse_start": sse_start if sse is not None else None})
+    return out
+
+
+@test
+def pc5_unreliable_deltas_are_missing():
+    """재점검 PC 1 ~ 5(Q/A 44): 차분을 믿을 수 없는 구간은 0으로 계산하지 않고 결측 구간으로 뺀다 — 앞 · 뒤 누적 CPU 결손(그 프로세스가 살아 있어야 하는 구간) ·
+    되감김 · PID 시작 시각 다름 · ncpu 다름. 창 = 두 끝이 모두 창 안인 구간만 · 창 시작 ~ 첫 구간 · 마지막 구간 ~ 창 끝 · 결측 구간은 덮이지 않은 시간(간격 규칙) ·
+    평균 = 시간 가중(측정 밖 코어·초 합 ÷ 덮은 초 합)."""
+    J = {"pc_other_cpu_max": 2.0, "pc_sample_max_gap_s": 15}
+    life = (-10 ** 9, 10 ** 9)   # 판정 내내 살아 있어야 함
+    pcc = lambda c, wins, k6w=life, ssew=None: summarize19.pc_check(c, wins, k6w, J, ssew)  # noqa: E731 — ssew None = sse19 없는 단계
+    # 1 · 앞 결손: sse 1코어(5초 500틱) · 측정 밖 3코어 · t=10초 sse_ticks만 결손 · t=15초 누적 5,000 — 과거 몫을 빼지 않는다
+    c = _pc_seq([0, 5000, 10000, 15000, 20000], other=3.0, sse=1.0)
+    c[2]["sse_ticks"] = None
+    c[3]["sse_ticks"] = 5000
+    for x in c[4:]:
+        x["sse_ticks"] += 5000 - 1500
+    res, reasons = pcc(c, [(0, 20000)], ssew=life)
+    w = res["windows"][0]
+    eq((reasons, w["n"], w.get("n_missing")), (["pc-busy"], 2, 2), w)
+    near(w["other_cpu_mean"], 3.0, tol=1e-6)
+    # 2 · 현재 결손: sse 4코어 · 측정 밖 0.5코어 · 뒤 표본 sse_ticks 결손 → 그 구간 결측(0으로 빼지 않는다) — 조용한 PC가 pc-busy가 되지 않는다
+    c = _pc_seq([0, 5000, 10000], other=0.5, sse=4.0)
+    c[2]["sse_ticks"] = None
+    res, reasons = pcc(c, [(0, 10000)], ssew=life)
+    w = res["windows"][0]
+    eq((reasons, w["n"], w.get("n_missing"), w["max_gap_ms"]), ([], 1, 1, 5000), w)
+    near(w["other_cpu_mean"], 0.5, tol=1e-6)
+    # 3 · 창 경계: 창 [0, 10초] · 표본 −4 · 1 · 6 · 11초 — 창 밖에 걸친 구간은 평균에 넣지 않고 덮이지 않은 시간으로(머리 1초 · 꼬리 4초)
+    c = _pc_seq([-4000, 1000, 6000, 11000], other=[4.8, 0.0, 0.0])
+    res, reasons = pcc(c, [(0, 10000)])
+    w = res["windows"][0]
+    eq((reasons, w["n"], w["max_gap_ms"]), ([], 1, 4000), w)
+    near(w["other_cpu_mean"], 0.0, tol=1e-6)
+    c = _pc_seq([-4000, 1000, 6000, 11000], other=[0.0, 0.0, 4.8])
+    res, reasons = pcc(c, [(0, 10000)])
+    eq((reasons, res["windows"][0]["n"], res["windows"][0]["max_gap_ms"]), ([], 1, 4000), res)
+    # 4 · 불규칙 간격 5 · 5 · 14초(측정 밖 0 · 0 · 5코어) — 시간 가중 70 ÷ 24 ≈ 2.92코어 > 2
+    c = _pc_seq([0, 5000, 10000, 24000], other=[0.0, 0.0, 5.0])
+    res, reasons = pcc(c, [(0, 24000)])
+    eq(reasons, ["pc-busy"], res)
+    near(res["windows"][0]["other_cpu_mean"], 70 / 24, tol=1e-6)
+    # 5 · ncpu 24 → 12 · PID 시작 시각 다름(재사용) · 되감김 · 측정 밖 몫 음수 — 그 구간 결측
+    for name, mut in (("ncpu", lambda c: c[2].update(ncpu=12)),
+                      ("pid-start", lambda c: c[2].update(k6_start=8, k6_ticks=c[1]["k6_ticks"] + 250)),   # 같은 PID · 다른 프로세스(누적값이 우연히 더 큼)
+                      ("rewind", lambda c: c[2].update(k6_ticks=c[1]["k6_ticks"] - 1)),
+                      ("negative", lambda c: c[2].update(k6_ticks=c[2]["k6_ticks"] + 2000))):   # k6 6코어 > PC 바쁨 2.5코어 — 측정 밖 몫 음수
+        c = _pc_seq([0, 5000, 10000], other=0.5, k6=2.0)
+        mut(c)
+        res, reasons = pcc(c, [(0, 10000)])
+        w = res["windows"][0]
+        eq((reasons, w["n"], w.get("n_missing")), ([], 1, 1), (name, w))
+        near(w["other_cpu_mean"], 0.5, tol=1e-6, msg=name)
+    # 결측이 쌓여 덮이지 않은 시간 > 15초 = pc-sample-sparse(하네스)
+    c = _pc_seq([0, 5000, 10000, 15000, 20000, 25000], other=0.5, k6=2.0)
+    for x in c[1:4]:
+        x["k6_ticks"] = None
+    res, reasons = pcc(c, [(0, 25000)])
+    eq((reasons, res["windows"][0]["max_gap_ms"]), (["pc-sample-sparse"], 20000), res)
+    # 아직 안 떴거나 끝난 뒤가 분명한 구간만 0 — 수명(PID 파일이 있을 수 있는 시각) [12초, 100초]: 0 ~ 10초 둘 다 null = 0 ·
+    # 10 ~ 15초 앞 null(10초 + 1초 해상도 < 12초 시작) · 뒤 값 = 시작 뒤 전부
+    c = _pc_seq([0, 5000, 10000, 15000, 20000], other=0.5, k6=[0.0, 0.0, 1.2, 2.0])
+    for x in c[:3]:
+        x["k6_ticks"] = None
+    res, reasons = pcc(c, [(0, 20000)], k6w=(12000, 100_000), ssew=None)
+    w = res["windows"][0]
+    eq((reasons, w["n"], w.get("n_missing")), ([], 4, 0), w)
+    near(w["other_cpu_mean"], 0.5, tol=1e-6)
+    # 같은 입력에서 수명이 0초부터면(앞 표본 때 살아 있어야 함) 앞 null 구간 3개 모두 결측
+    res, _ = pcc(c, [(0, 20000)], k6w=(0, 100_000), ssew=None)
+    eq((res["windows"][0]["n"], res["windows"][0].get("n_missing")), (1, 3), res)
+
+
+@test
+def pc5_proc_ticks_records_start_time():
+    """재점검 PC 5: proc_ticks19가 누적 CPU와 함께 프로세스 시작 시각(/proc/<pid>/stat 22번째 칸 — 이름 괄호 뒤로 센다)을 적고 k6pid_line19가 k6_start · sse_start로 남긴다
+    (PID 재사용 판별 — 표본기는 읽기만). 이름에 ') '가 든 프로세스도 같은 칸."""
+    src = (HERE / "run19.sh").read_text()
+    fns = ""
+    for name in ("proc_ticks19() {", "k6pid_line19() {"):
+        s = src.index(name)
+        fns += src[s:src.index("\n}\n", s) + 3]
+    with tempfile.TemporaryDirectory() as tmp:
+        b = Path(tmp) / "a) b"
+        b.mkdir()
+        shutil.copy("/bin/sleep", b / "x) y")
+        script = (f'client_line14() {{ echo "{{\\"t\\":\\"x\\",\\"k6_pcpu\\":1}}"; }}\n' + fns +
+                  f'"{b}/x) y" 30 & P=$!\necho $P > {tmp}/k6.pid\nsleep 0.2\ncat /proc/$P/stat\nproc_ticks19 {tmp}/k6.pid\n'
+                  f'SSE_PIDF={tmp}/k6.pid k6pid_line19 {tmp}/k6.pid\nproc_ticks19 {tmp}/none.pid\nkill $P\n')
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    raw = out[0]
+    assert "(x) y)" in raw, raw   # 이름에 ') '가 든 프로세스
+    ticks, start = out[1].split()
+    eq(int(start), int(raw[raw.rindex(") ") + 2:].split()[19]), "22번째 칸(이름 괄호 뒤 20번째)")
+    assert ticks.isdigit() and start.isdigit(), out
+    j = json.loads(out[2])
+    eq((j["k6_start"], j["sse_start"], j["k6_ticks"] is not None), (int(start), int(start), True), j)
+    eq(out[3], "null null")
+
+
 def _null_k6(d):
     p = d / "timeline-client.jsonl"
-    p.write_text("\n".join(json.dumps(dict(o, k6_pcpu=None)) for o in map(json.loads, p.read_text().splitlines())) + "\n")
+    p.write_text("\n".join(json.dumps(dict(o, k6_pcpu=None, k6_ticks=None)) for o in map(json.loads, p.read_text().splitlines())) + "\n")
 
 
 def _host_lines(t_from, t_to, other=0.2, step=2000):

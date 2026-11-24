@@ -343,26 +343,45 @@ def host_check(lines, windows, project, judge):
     return {"windows": out, "limit": lim, "project": project}, sorted(set(reasons))
 
 
-def _ticks_delta(prev, cur, key):
-    """측정 프로세스 누적 CPU(utime + stime jiffies — run19 k6pid_line19의 k6_ticks · sse_ticks) 두 표본 사이 차분. 현재 표본에 값이 없으면 None.
-    앞 표본에 값이 없거나 줄었으면(그 사이에 시작 · 다른 PID) 현재 값 전체(그 프로세스가 앞 표본 뒤에 시작)."""
+def _may_live(life, a, b):
+    """측정 프로세스(실행기가 띄운 k6 · sse19)가 PC 표본 시각 a ~ b 사이 어느 때든 살아 있을(PID 파일이 있을) 수 있는가(재점검 PC 1 · 2).
+    life = (띄우기 직전 PC ms, 끝나고 wait한 뒤 PC ms) — run19가 PID 파일을 적고 지우는 시점이 이 둘 사이(k6 = k6-window.json t0_ms · t1_ms ·
+    sse19 = sse-window.json t_start_ms · t_stop_ms) · None = 이 단계에 그 프로세스가 없음. 표본 시각(date -Is)은 1초 해상도라 실제 시각은 [t, t + 1초)."""
+    return life is not None and a <= life[1] and life[0] < b + 1000
+
+
+def _ticks_delta(prev, cur, key, life, t0, t1):
+    """측정 프로세스 누적 CPU(utime + stime jiffies — run19 k6pid_line19의 k6_ticks · sse_ticks) 두 표본(t0 · t1) 사이 차분 · 믿을 수 없으면 None(결측 — 재점검 PC 1 · 2 · 5).
+    · 앞뒤 모두 값: 시작 시각 칸(k6_start · sse_start — /proc/<pid>/stat 22번째)이 다르면(PID 재사용 · 다른 프로세스) 결측 · 누적값이 줄면(되감김) 결측 · 아니면 차분.
+    · 앞만 없음: 앞 표본 때 아직 안 떴음이 분명할 때만(앞 표본 시각 + 1초 < 띄운 시각) 뒤 값 전체(그 사이에 시작) · 아니면 결측(앞 표본 때 살아 있었는데 못 읽음 —
+      뒤 값 전체를 빼면 과거 몫까지 뺀다).
+    · 뒤만 없음: 그 사이에 끝났거나 못 읽음 — 마지막 몫을 모른다(결측 · 0으로 빼지 않는다).
+    · 둘 다 없음: 구간 내내 안 떴거나 끝난 뒤가 분명하면 0 · 살아 있을 수 있으면 결측."""
     c, p = cur.get(key), prev.get(key)
-    if not isinstance(c, int):
+    ci, pi = isinstance(c, int) and not isinstance(c, bool), isinstance(p, int) and not isinstance(p, bool)
+    if ci and pi:
+        sk = key.replace("_ticks", "_start")
+        return c - p if cur.get(sk) == prev.get(sk) and c >= p else None
+    if ci:
+        return None if _may_live(life, t0, t0) else c
+    if pi:
         return None
-    return c - p if isinstance(p, int) and c >= p else c
+    return None if _may_live(life, t0, t1) else 0
 
 
-def pc_check(client, windows, k6win, judge):
-    """PC 감시(Q/A 44 — Q/A 37의 PC 쪽 짝 · 읽기만): timeline-client.jsonl 표본(5초)의 stat('/proc/stat' 첫 cpu 줄) · ncpu · k6_ticks · sse_ticks · k6_pcpu.
-    표본 사이 PC 전체 바쁨 코어 = (1 − Δidle ÷ Δtotal) × ncpu · 측정 프로세스 코어 = Δ누적 CPU ÷ (Δtotal ÷ ncpu)(k6 · sse19 — 시계 대신 같은 /proc/stat의
-    코어당 jiffies를 시간 축으로 쓴다 · date -Is는 1초 해상도). k6_ticks가 없는 표본은 k6 ps pcpu ÷ 100(수명 평균 — 164i까지의 칸)으로 대신 ·
-    k6 값이 하나도 없으면 k6 창 밖은 0 · k6 창 안이면 그 표본의 측정 밖 몫은 모른다(None — 0으로 빼지 않는다). sse_ticks가 없으면 0(sse19가 없거나 못 읽음 —
-    못 읽음이면 측정 밖이 커지는 쪽 = 재측정 쪽으로 틀린다). 측정 밖 = 바쁨 − k6 − sse19(표본기 · ssh · OS 포함).
-    판정 구간 = host_check와 같은 창(resource · tfind 계단마다 · sse 쓰기 창 + 열기 창) · 표본 = 그 창 안 시각(t)의 측정 밖 몫을 계산한 표본(앞 표본은 창 밖이어도 된다).
-    · 표본 결손(창 안 0 또는 최대 간격(앞뒤 끝 포함) > PC_SAMPLE_MAX_GAP_S) = 하네스 무효 pc-sample-sparse(coverage와 같은 사유)
-    · 측정 밖 평균 > PC_OTHER_CPU_MAX = 환경 무효 pc-busy(계단 통과 여부와 무관 — 과부하 허용 대상 아님)
+def pc_check(client, windows, k6win, judge, sse_life=None):
+    """PC 감시(Q/A 44 — Q/A 37의 PC 쪽 짝 · 읽기만): timeline-client.jsonl 표본(5초)의 stat('/proc/stat' 첫 cpu 줄) · ncpu · k6_ticks · k6_start · sse_ticks · sse_start.
+    구간(이웃한 두 표본 사이) PC 전체 바쁨 코어 = (1 − Δidle ÷ Δtotal) × ncpu · 측정 프로세스 코어 = Δ누적 CPU ÷ (Δtotal ÷ ncpu)(k6 · sse19 — 시계 대신 같은 /proc/stat의
+    코어당 jiffies를 시간 축으로 쓴다 · date -Is는 1초 해상도). 측정 밖 = 바쁨 − k6 − sse19(표본기 · ssh · OS 포함).
+    **차분을 믿을 수 없는 구간은 0으로 계산하지 않고 결측 구간으로 뺀다**(재점검 PC 1 ~ 5): Δtotal ≤ 0 · 앞뒤 ncpu 다름 · 측정 프로세스 누적 CPU를 믿을 수 없음
+    (_ticks_delta — k6 수명 = k6win · sse19 수명 = sse_life · None = 그 프로세스 없음) · 측정 밖 몫이 음수.
+    판정 구간 = host_check와 같은 창(resource · tfind 계단마다 · sse 쓰기 창 + 열기 창) · 평균에 넣는 구간 = 두 끝이 모두 창 안이고 결측이 아닌 구간(덮은 구간).
+    · 덮지 못한 시간(창 시작 ~ 첫 덮은 구간 · 덮은 구간 사이(결측 구간 포함) · 마지막 덮은 구간 ~ 창 끝)의 최대 > PC_SAMPLE_MAX_GAP_S 또는 덮은 구간 0
+      = 하네스 무효 pc-sample-sparse(coverage와 같은 사유)
+    · 측정 밖 시간 가중 평균(측정 밖 코어 × 구간 길이 합 ÷ 덮은 길이 합 — 길이 = 코어당 jiffies) > PC_OTHER_CPU_MAX = 환경 무효 pc-busy
+      (계단 통과 여부와 무관 — 과부하 허용 대상 아님)
     · 파일 전체에 읽히는 /proc/stat 칸이 없으면(164i까지의 형식 포함) 하네스 무효 pc-stat-missing(판정하지 않는다).
-    → ({windows:[{n, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}, 사유 목록)."""
+    → ({windows:[{n, n_missing, max_gap_ms, other_cpu_mean, busy_mean, k6_mean, sse_mean}], other_cpu_mean(창 최대), limit}, 사유 목록)."""
     lim = judge.get("pc_other_cpu_max", plan19.PC_OTHER_CPU_MAX)
     pmax = judge.get("pc_sample_max_gap_s", plan19.PC_SAMPLE_MAX_GAP_S) * 1000
     pts = []
@@ -381,30 +400,35 @@ def pc_check(client, windows, k6win, judge):
     if not pts:
         return {"windows": [], "other_cpu_mean": None, "limit": lim}, ["pc-stat-missing"]
     pts.sort(key=lambda p: p[0])
-    samples = []
-    for (_, tot0, idle0, _, x0), (t, tot, idle, ncpu, x) in zip(pts, pts[1:]):
-        if tot <= tot0:
+    ivs = []   # (t0, t1, 길이(코어당 jiffies), 바쁨, k6, sse, 측정 밖) — 결측 구간은 측정 밖 None
+    for (t0, tot0, idle0, nc0, x0), (t1, tot, idle, ncpu, x) in zip(pts, pts[1:]):
+        if t1 <= t0:
             continue
-        per = (tot - tot0) / ncpu   # 표본 사이 코어 하나의 jiffies
+        if tot <= tot0 or ncpu != nc0:
+            ivs.append((t0, t1, 0, None, None, None, None))   # 시간 축을 못 세움 · CPU 수가 바뀜(재점검 PC 5) = 결측
+            continue
+        per = (tot - tot0) / ncpu   # 구간 동안 코어 하나의 jiffies
         busy = (1 - (idle - idle0) / (tot - tot0)) * ncpu
-        kd = _ticks_delta(x0, x, "k6_ticks")
-        if kd is not None:
-            k6 = kd / per
-        elif isinstance(x.get("k6_pcpu"), (int, float)):
-            k6 = x["k6_pcpu"] / 100   # k6가 살아 있음(k6pid_line19는 살아 있을 때만 채운다) — 누적 CPU가 없으면 ps 수명 평균으로 대신
-        else:
-            k6 = None if k6win[0] <= t <= k6win[1] else 0.0   # k6 창 안인데 k6 값이 없음 = 모른다(0으로 빼지 않는다) · 창 밖 = k6 없음
-        sd = _ticks_delta(x0, x, "sse_ticks")
-        sse = sd / per if sd is not None else 0.0
-        samples.append((t, busy, k6, sse, None if k6 is None else busy - k6 - sse))
+        kd = _ticks_delta(x0, x, "k6_ticks", k6win, t0, t1)
+        sd = _ticks_delta(x0, x, "sse_ticks", sse_life, t0, t1)
+        k6, sse = (None if kd is None else kd / per), (None if sd is None else sd / per)
+        other = None if k6 is None or sse is None else busy - k6 - sse
+        if other is not None and other < 0:
+            other = None   # 측정 밖 몫 음수 = 차분이 서로 어긋남(결측 — 평균을 끌어내리지 않는다)
+        ivs.append((t0, t1, per, busy, k6, sse, other))
     out, reasons = [], []
     for a, b in windows:
-        xs = [s for s in samples if a <= s[0] <= b and s[4] is not None]
-        n, g = _gap([s[0] for s in xs], a, b)
-        mean = lambda i: statistics.fmean(s[i] for s in xs) if xs else None  # noqa: E731
-        w = {"n": n, "max_gap_ms": g, "other_cpu_mean": mean(4), "busy_mean": mean(1), "k6_mean": mean(2), "sse_mean": mean(3)}
+        inside = [v for v in ivs if a <= v[0] and v[1] <= b]
+        xs = [v for v in inside if v[6] is not None]
+        g, cur = 0, a
+        for v in xs:   # ivs는 시각 순 · 서로 겹치지 않음
+            g, cur = max(g, v[0] - cur), v[1]
+        g = max(g, b - cur)
+        tw = sum(v[2] for v in xs)
+        mean = lambda i: sum(v[i] * v[2] for v in xs) / tw if tw else None  # noqa: E731
+        w = {"n": len(xs), "n_missing": len(inside) - len(xs), "max_gap_ms": g, "other_cpu_mean": mean(6), "busy_mean": mean(3), "k6_mean": mean(4), "sse_mean": mean(5)}
         out.append(w)
-        if not n or g > pmax:
+        if not xs or g > pmax:
             reasons.append("pc-sample-sparse")
         elif w["other_cpu_mean"] > lim:
             reasons.append("pc-busy")
@@ -531,6 +555,17 @@ def sse_windows(win, sse_win, judge):
     return out
 
 
+def sse_life(stage, sse_win):
+    """PC 감시의 sse19 수명(재점검 PC 1 · 2 — _may_live): sse 단계 = sse-window.json [t_start_ms, t_stop_ms](run19가 sse19를 띄우기 직전 · wait 뒤) ·
+    그 파일이 없거나 틀리면 수명을 모른다 = 언제든 살아 있을 수 있음(못 읽은 sse_ticks를 0으로 빼지 않는다) · 그 밖 단계 = sse19 없음(None)."""
+    if stage != "sse":
+        return None
+    sw = sse_win if isinstance(sse_win, dict) else {}
+    if all(isinstance(sw.get(k), (int, float)) for k in ("t_start_ms", "t_stop_ms")) and sw["t_start_ms"] <= sw["t_stop_ms"]:
+        return (sw["t_start_ms"], sw["t_stop_ms"])
+    return (-math.inf, math.inf)
+
+
 def rep_summary(d):
     d = Path(d)
     plan = _read(d / "plan.json")
@@ -618,7 +653,7 @@ def rep_summary(d):
             proj = (_read(d / "meta.json") or {}).get("project") or ("seatlab19local" if plan.get("local") else "seatlab")
             out["host"], host_r = host_check(hl, cwin, proj, judge)
             reasons += host_r
-        out["pc"], pc_r = pc_check(client, cwin, (win["t0_ms"], win["t1_ms"]), judge)   # PC 감시(Q/A 44) — resource · tfind · sse 모두
+        out["pc"], pc_r = pc_check(client, cwin, (win["t0_ms"], win["t1_ms"]), judge, sse_life(stage, _read(d / "sse-window.json")))   # PC 감시(Q/A 44) — resource · tfind · sse 모두
         reasons += pc_r
         out["send"], send_r = send_check(stage, rows, out["steps"], plan, judge, client, (win["t0_ms"], win["t1_ms"]), win.get("pc_cpus"), pick_drop)
         reasons += send_r
