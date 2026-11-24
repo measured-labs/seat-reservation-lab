@@ -71,6 +71,8 @@
 | 11-24 05:5x | T 400 확인 smoke19-164d(SHA 7d2cd981f · none-gzip · 400/s × 120초): **10코어 통과**(조회 p99 24.7ms · 선점 p99 6.8ms · 앱 CPU 6.1 · DB 1.7 · 헛선점 31.8%) · 8코어 못 버팀(조회 p99 10.7s · 앱 7.96 꽉 참 — 10코어 평균 6.1코어인데 8코어에서 무너짐: 순간 수요가 평균보다 큼) → T 400 성립 · 캐시 없음 c(T)는 10 근처 | 하네스 리뷰 루프 3(마지막) |
 | 11-24 06:2x | 하네스 리뷰 루프 3 packet(scratchpad/adr019m/hv3 · **리뷰한 SHA dfc792abd** · 누적 5,005줄 + 수정분 1,302줄 · 가림 0) → codex high 8(높음 3 · 중간 5) ∥ Opus(353,794 토큰) 문서 1(T 500 표기 남음) + OQ 3(최대 계단 일부 어김 처리 · 호스트 감시 없음 · 2%p 잡음) · 메인 재현(scratchpad/hv3repro/repro.py): 스모크 100/s 회차가 계단에 섞여 c_t 1 · D 400(rate 100) · 기준 헛선점 None → no-candidate · 정합성 v_* null · 없음 → 위반 {} · 쓰기 응답 역전 → write_record ok False · 두 필드 맵 → shape_error None · 창 밖 PC 표본 → pc-mem-low — **6건 모두 재현**(SSE 파싱 예외 · client_p99 명칭은 코드로 확인) · 사용자 결정(규칙 최대 3 도달): Q/A 35 고치고 루프 4 · 36 최대 계단 일부 어김 = 표지 · 사람 확인 · 37 호스트 읽기 감시(측정 밖 1코어 넘으면 환경 무효) · 38 헛선점 허용 +4%p | 수정 워커 |
 | 11-24 14:2x | 하네스 루프 3 수정 워커 회수(Opus · 350,211 토큰 · 13:55~14:19): 지적 12(codex 1~8 · Q/A 36~38 · Opus F1) · 새 시험 12 수정 전 53/65 → 65/65 · 메인 재실행 65/65 · 메인 재현 다시(Q1 incomplete · Q2 undecidable · Q4 ok · 모호 1 · Q6 ok · Q7 필드 오류 · Q3은 consistency_unreadable로 나눔) · 바뀐 값 DECIDE_FALSE_HOLD_PP 4.0 · 새 고정 HOST_OTHER_CPU_MAX 1.0 · WRITE_AMBIGUOUS_MAX 0.05(실측 없음 — 보고) · CONSISTENCY_KEYS 10 · SEAT_MAP_FIELDS · 새 상태 no-common-pass · host-busy는 측정 밖 컨테이너만 판정(호스트 전체는 기록) · host_line19는 .164 미실행 · 하네스 커밋 f1a73de5b · 설계 §4 T 400 · 280MB/s · +4%p 표기 | .164 확인 · 리뷰 루프 4 |
+| 11-24 14:5x | 하네스 리뷰 루프 4 packet(scratchpad/adr019m/hv4 · **리뷰한 SHA f1a73de5b** · 누적 5,613줄 + 수정분 1,485줄 · 가림 0) → codex high 4(높음 2 · 중간 2) ∥ Opus(298,120 토큰) 3(중간 1 · 낮음 2) + OQ 2 · 메인 재현(scratchpad/hv4repro/repro.py): 409 선점 행 유실 → ok · 헛선점 0 · 겹친 쓰기(h201 → r204(t1 500) → h201(t1 400)) 화면 나이 late 1 · Redis 실패 지표 after None → 0 — 3건 재현(재개 때 결함 안 멈춤 · no-common-pass 표지 없음 · SSE 호스트 감시 창 · 호스트 '--' 표본 전체 버림은 코드로 확인) · 판정: P1~P7 채택(Opus OQ1 = Q/A 36 취지대로 needs-human) · Opus OQ2(호스트 감시 범위 = 측정 밖 컨테이너만 · 컨테이너 밖 프로세스는 기록만)는 한계로 적고 지금대로 | 사용자에게 루프 5 확인 |
+| 11-24 15:1x | .164 확인 smoke19-164e(SHA cf1f55421 · 호스트 감시 처음 실행): 3회차 모두 ok · 호스트 감시 정상(측정 밖 컨테이너 CPU 평균 0.005 · 표본 28~33 · 최대 간격 5.2s) · **none-gzip 10코어 · 400/s 실패**(선점 p99 > 100ms · 조회 p99 449ms · 앱 CPU 6.88) — smoke19-164d의 통과와 갈림 · ttl1-bytes-gzip 1코어 · 400/s 못 버팀(p99 60s · 앱 1.0) · SSE 500 ok → 사용자 결정 Q/A 39(T 300) · 40(고치고 루프 5) | 수정 워커 |
 
 ## 리뷰 ledger
 
@@ -118,6 +120,7 @@
 | K1~K15 | h1 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv1/audit/triage.md) | 실행 7(K1 · K2 · K3 · K4 · K5 · K9 · K10) · 코드로만 7 · 시험 공백 1 | 데이터 · 계약 · 검증 | 채택 — 하네스 루프 1 | fixed(83eee1149) |
 | L1~L11 | h2 | codex · opus · 감사 | (판정표 scratchpad/adr019m/hv2/audit/triage.md + 감사 보완) | 실행 4 · 코드로 7 | 데이터 · 계약 · 검증 · 가용성 | 채택 — 하네스 루프 2 | fixed(3a9eeb0a5) |
 | N1~N10 | h3 | codex 1~8 · opus F1 · OQ1~3 | (codex 원문 scratchpad/adr019m/hv3/res/codex.md · 재현 hv3repro) | 실행 6 · 코드로 2 · 문서 1 · 사용자 결정 3 | 데이터 · 검증 · 계약 · 문서 | 채택 — 하네스 루프 3 · Q/A 35~38 | fixed(f1a73de5b) |
+| P1~P7 | h4 | codex 1~4 · opus 1~3 | (codex scratchpad/adr019m/hv4/res/codex.md · opus 회수 보고 · 재현 hv4repro) | 실행 3 · 코드로 4 | 계약 · 데이터 · 검증 · 가용성 | 채택 — 하네스 루프 4 | open |
 
 ## 생략한 검증
 
