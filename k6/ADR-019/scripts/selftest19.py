@@ -1878,8 +1878,8 @@ def _pc_lines(t_from, t_to, other=0.5, k6=300, step=5000, ncpu=24, stat=True, ss
 @test
 def qa44_pc_other_cpu_is_env_invalid():
     """Q/A 44: PC 표본(5초)이 /proc/stat 첫 cpu 줄 · 코어 수를 함께 기록 · 판정 구간(host_check와 같은 창) 표본 사이 PC 바쁨 코어 − 측정 프로세스(k6 · sse19) 코어의
-    평균 > PC_OTHER_CPU_MAX(2코어) = 환경 무효 pc-busy(계단 어김과 무관 — 과부하 허용 대상 아님) · 표본 성김 = pc-sample-sparse · /proc/stat 칸 없음 = pc-stat-missing(하네스)."""
-    eq(plan19.PC_OTHER_CPU_MAX, 2.0)
+    평균 > PC_OTHER_CPU_MAX(4코어) = 환경 무효 pc-busy(계단 어김과 무관 — 과부하 허용 대상 아님) · 표본 성김 = pc-sample-sparse · /proc/stat 칸 없음 = pc-stat-missing(하네스)."""
+    eq(plan19.PC_OTHER_CPU_MAX, 4.0)
     pc = lambda **kw: lambda d: (d / "timeline-client.jsonl").write_text(_pc_lines(T0 - 100_000, T0 + 100_000, **kw))  # noqa: E731
     with tempfile.TemporaryDirectory() as tmp:
         # (a) 조용한 PC — 측정 밖 0.5코어
@@ -1887,11 +1887,11 @@ def qa44_pc_other_cpu_is_env_invalid():
         eq(status, "ok", out.get("reasons"))
         w = out["pc"]["windows"][0]
         # 측정 밖은 경계 구간 보수 계산(재점검 PC 3) — 머리 구간(창 안 0.3초) · 꼬리 구간(창 안 4.7초)의 측정 밖 0.5 × 5 = 2.5코어·초씩을 창 안으로:
-        # (2.5 + 0.5 × 10 + 2.5) ÷ 15 = 0.667코어(고르게 0.5코어인 조용한 PC — 상한 2코어 아래)
+        # (2.5 + 0.5 × 10 + 2.5) ÷ 15 = 0.667코어(고르게 0.5코어인 조용한 PC — 상한 4코어 아래)
         near(w["other_cpu_mean"], 10 / 15, tol=1e-6)
         near(w["busy_mean"], 3.5, tol=1e-6)
         near(w["k6_mean"], 3.0, tol=1e-6)
-        eq((w["n"], w["n_missing"], w["max_gap_ms"], out["pc"]["limit"]), (4, 0, 0, 2.0))   # 창 [T0 + 4.7초, + 19.7초] — 창과 겹치는 구간 0 ~ 5 · 5 ~ 10 · 10 ~ 15 · 15 ~ 20초(경계 구간 — 재점검 PC 2 · 3)
+        eq((w["n"], w["n_missing"], w["max_gap_ms"], out["pc"]["limit"]), (4, 0, 0, 4.0))   # 창 [T0 + 4.7초, + 19.7초] — 창과 겹치는 구간 0 ~ 5 · 5 ~ 10 · 10 ~ 15 · 15 ~ 20초(경계 구간 — 재점검 PC 2 · 3)
         near(out["pc"]["other_cpu_mean"], 10 / 15, tol=1e-6)
         # (b) 측정 밖 5코어 · 계단 어김(과부하) — 과부하 허용 대상이 아니다
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/b", tweak=lambda d: (_slow(d), pc(other=5.0)(d))))
@@ -1899,12 +1899,12 @@ def qa44_pc_other_cpu_is_env_invalid():
         eq(summarize19.kind_of(status), "env")
         assert "pc-busy" not in out.get("overload_tolerated", []), out.get("overload_tolerated")
         near(out["pc"]["windows"][0]["other_cpu_mean"], (7.2 + 50 + 25) / 15, tol=1e-6)   # 머리 구간 25코어·초는 창 안 0.3초 × 24코어 = 7.2로 잘림(물리 상한)
-        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b2", tweak=pc(other=2.5)))
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b2", tweak=pc(other=4.0)))
         eq(status, "invalid:pc-busy", "계단 통과 회차도")
-        # 고르게 1.9코어 = (7.2 + 19 + 9.5) ÷ 15 = 2.38 — 경계 구간 보수 계산(재점검 PC 3)이 상한 근처 회차를 재측정 쪽으로 돌린다
-        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b3", tweak=pc(other=1.9)))
+        # 고르게 3.6코어 = (7.2 + 36 + 18) ÷ 15 = 4.08 — 경계 구간 보수 계산(재점검 PC 3)이 상한 근처 회차를 재측정 쪽으로 돌린다
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b3", tweak=pc(other=3.6)))
         eq(status, "invalid:pc-busy", "경계 보수 계산")
-        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b4", tweak=pc(other=1.4)))   # (7 + 14 + 7) ÷ 15 = 1.87
+        _, status = summarize19.rep_summary(make_rep(f"{tmp}/b4", tweak=pc(other=3.4)))   # (7.2 + 34 + 17) ÷ 15 = 3.88
         eq(status, "ok", "상한 아래")
         # (c) /proc/stat 칸 없음(164i까지의 형식) = 하네스 무효
         out, status = summarize19.rep_summary(make_rep(f"{tmp}/c", tweak=pc(stat=False)))
@@ -1934,7 +1934,7 @@ def qa44_pc_other_cpu_is_env_invalid():
         for w, want in zip(out["pc"]["windows"], (7.5 / 11, 12.5 / 23)):
             near(w["other_cpu_mean"], want, tol=1e-6)
             near(w["sse_mean"], 2.0, tol=1e-6)
-        _, status = summarize19.rep_summary(make_sse(f"{tmp}/b", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=pcs(k6=200, sse=0.0, other=2.5)))
+        _, status = summarize19.rep_summary(make_sse(f"{tmp}/b", [{"c": 0}, {"c": 1}, {"c": 2}], tweak=pcs(k6=200, sse=0.0, other=4.5)))
         eq(status, "invalid:pc-busy")
     src = (HERE / "run19.sh").read_text()
     fn = src[src.index("k6pid_line19() {"):]
