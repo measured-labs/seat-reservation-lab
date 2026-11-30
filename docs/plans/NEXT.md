@@ -8,19 +8,19 @@
 
 ## 다음 작업 후보 (우선순위순)
 
-### N00g. (2026-11-30) ADR-019 2단계 측정 — 결정 후보 **event-bytes-gzip** · `docs/plans/2026-11-22/adr-019-measurement/` · 브랜치 `feat/adr-019-measurement` · PR 전
+### N00g. (2026-11-30) ADR-019 2단계 측정 — 결정 **event-bytes-gzip**(앱 한 대 조건 · 사용자 결정 2026-11-30 M1 재합의) · `docs/plans/2026-11-22/adr-019-measurement/` · 브랜치 `feat/adr-019-measurement` · PR 전
 
-- **결과**(ADR-019 §실험 결과 · `k6/ADR-019/results/20261129-adr019-8747dcba/`): T 300/s 필요 코어 none-gzip 8 · ttl1 · ttl5 · redis5-bytes-gzip 2 · redis1 · event-bytes-gzip 4 · ttl1 · ttl5 · event-objects 8(10코어 판정 불가) · redis-objects 10코어 실패 · identity 6 네트워크에 막힘(150/s로만 잼). 최대 계단 헛선점 none 32.4% · event 32.7% · TTL 1초 40.2~40.4% · TTL 5초 56.7~57.2% → Q/A 31 규칙으로 event-bytes-gzip(D 추정 533.3코어 · 자원 배수 2.0). 하네스 rule=incomplete(objects 10코어 9자리) — 세 방식 c(T) 8이라 결정 불변(ADR 결정 절).
+- **결과**(ADR-019 §실험 결과 · `k6/ADR-019/results/20261129-adr019-8747dcba/`): T 300/s 필요 코어 none-gzip 8 · ttl1 · ttl5 · redis5-bytes-gzip 2 · redis1 · event-bytes-gzip 4 · ttl1 · ttl5 · event-objects 8(10코어 판정 불가) · redis-objects 10코어 실패 · identity 6 네트워크에 막힘(150/s로만 잼). 최대 계단 헛선점 none 32.4% · event 32.7% · TTL 1초 40.2~40.4% · TTL 5초 56.7~57.2% → Q/A 31 규칙으로 event-bytes-gzip(D 추정 533.3코어 · 자원 배수 2.0). 하네스 rule=incomplete(보류 — objects 10코어 9자리 판정 불가) → 사용자가 같은 규칙으로 확정(2026-11-30) — objects 세 방식은 8코어 3회 통과 · 10코어 결과와 상관없이 c(T) ≥ 8 또는 후보 제외라 결정 불변(ADR 결정 절).
 - **다음(우선순위 높음)**: 결과 보고 · 사용자 확인 → docs 커밋 · push · PR(허가 범위) → **기본값 교체 작업**(새 작업 폴더 · ADR-018 선례): `seat.seat-map.mode` event · `cache-form` bytes · `server.compression.enabled`(application/json) · 기동 검사(event는 sweep에서만 — 설계-3) · 시험 명시화 · 운영 문서 · README.
 - **다음 후보(관측 신호 순)**:
-  1. 나눠 받기(.164 + .9 · .158 · LB — 명세 Q/A 28): event 무효화의 인스턴스 간 전파 · 인스턴스마다 따로 낡는 ttl 캐시 · .9 · .158 NIC 100Mbps(identity 불가) · DB 하나 공유 · ADR-013 LB 선례. D 추정(선형)을 실측으로 확인하는 자리.
-  2. GC × CPU 쿼터 순간 피크 통제 실험(log CS-1): 필요 코어 계단에서 통과 계단 평균 앱 CPU가 계단보다 훨씬 작고(event 4코어 계단 0.63) 어긴 계단은 한도에 붙음(스로틀 1,200~1,300번) · 첫 캠페인에서 같은 자리가 PC 측정 밖 1.1~2.0코어로 한 번 통과 · 한 번 실패 → 힙 크기 · ConcGCThreads · 코어 여유별.
-  3. JVM 예열 통제 실험: objects 10코어 예열 누락 28~55%인데 본 부하 통과 · 작은 계단 예열 누락 90%+ 정상(plan19 WARMUP_DROP_MAX 주석) — 예열 길이 · 도착률별 JIT 관측.
-  4. objects 예열 누락 규칙: WARMUP_DROP_MAX 0.15(캐시 없음 스모크 최대 8.4% 기준)가 objects에 안 맞아 판정 불가 9자리 — 다음 하네스에서 셀별 근거로 다시 정할지(결과를 본 뒤라 이번엔 안 바꿈 — M1).
+  1. 나눠 받기(.164 + .9 · .158 · LB — 명세 Q/A 28) — **ADR-019 결정의 전제(앱 한 대)를 확인하는 자리**: 여러 대에서 event는 다른 대의 쓰기를 무효화하지 못해(설계-4) 헛선점 32.7% · 화면 나이 p99 20ms가 성립하지 않을 수 있음 → 대 사이 무효화 전파를 넣고 헛선점 · 화면 나이 재측정 · event 무효화의 인스턴스 간 전파 · 인스턴스마다 따로 낡는 ttl 캐시 · .9 · .158 NIC 100Mbps(identity 불가) · DB 하나 공유 · ADR-013 LB 선례. D 추정(선형 — c(T)가 시작 적체를 털어 내느냐로 갈린 것으로 보여 용량 계획에 그대로 못 씀 · ADR 결과-7)을 실측으로 확인하는 자리.
+  2. GC × CPU 쿼터 순간 피크 · 시작 적체 통제 실험(log CS-1): 통과 계단 앱 CPU가 계단보다 훨씬 작고(event 4코어 계단 0.60~0.65 · ttl1 2코어 0.14~0.16) 어긴 계단은 한도에 붙음(event 2코어 rep1 1.97코어 · 스로틀 1,273번) · ttl1-bytes-gzip 2코어는 예열 누락 92~94%에도 통과 · 첫 캠페인에서 같은 자리가 PC 측정 밖 1.1~2.0코어로 한 번 통과 · 한 번 실패 → 힙 크기 · ConcGCThreads · 코어 여유별.
+  3. JVM 예열 통제 실험: objects 10코어 예열 누락 28~55%인데 본 부하 통과 · 1~8코어 계단 예열 누락 32~96%(방식 무관 — 고정 규칙대로 최대 계단만 판정, plan19 WARMUP_DROP_MAX 주석) — 예열 길이 · 도착률별 JIT 관측.
+  4. objects 예열 누락 규칙: WARMUP_DROP_MAX 0.15(캐시 없음 스모크 최대 8.4% 기준)가 objects에 안 맞아 판정 불가 9자리(ttl5-objects rep1 자리는 사용자 중지 1 + 예열 누락 2) — 다음 하네스에서 셀별 근거로 다시 정할지(결과를 본 뒤라 이번엔 안 바꿈 — M1).
   5. SSE 연결당 메모리 측정 방법: 컨테이너 증가 433 · 436 · 500MiB로 연결 수와 무관 · 힙 증가 +492 · −998 · +158MiB(GC 시점) → 연결당 887 · 447 · 256KiB가 거꾸로 감 · 20만 외삽 불가. 후보: GC 뒤 힙(강제 GC 또는 live 집계) · 연결 수 계단 더 넓게 · 반복.
   6. objects Redis 값 무결성 · 회차 대조(task 02a 리뷰 Q2-7 — 명세 M9 범위 밖) · 값 서명 HMAC(M9 경계 밖 — 의도적 조작) · TE: gzip(계약 §2는 Accept-Encoding만).
 - **하네스 관측(작음)**: ① .164 `metrics-agent.service`가 `/home/jun/metrics-agent/agent.py` 없음으로 5초마다 재시작 실패(log 11-23 22:4x · 이 저장소 밖 · 손대지 않음 — 측정 중 .164 측정 밖 CPU에 섞이는지 미확인) ② SSE 회차 거짓 pc-sample-sparse 가능성(1초 해상도 — 표본에 PID 파일 유무 기록 후보 · log 11-25 00:1x) ③ PC 표본 5초 해상도(짧은 경합 놓침 · 경계 구간 보수 계산) ④ 하네스 자체 부하(매초 ssh · jq 약 0.9코어가 PC 측정 밖 몫에 섞임 — Q/A 45) ⑤ 데스크톱 세션 재시작(메모리 부족)에 캠페인이 함께 죽음(setsid로도 — 11-25 22:4x) · 이어서 하기는 됐지만 PC 상주 프로세스 정리가 선행 조건.
-- **발생 가능 문제**: event는 쓰기마다 다시 읽어 만들므로 쓰기 비율이 이번(고르는 사용자 10/s + 해제 50%)보다 크면 필요 코어가 TTL 쪽으로 기울 수 있다(미측정) · 앱 여러 대에서는 무효화가 대 안에서만 일어나 화면 나이가 TTL 없는 무기한 낡음이 될 수 있다(설계-4 — 기본값 교체 전에 단일 인스턴스 전제를 문서에 명시할지).
+- **발생 가능 문제**: 쓰기 비율이 이번(고르는 사용자 10/s + 해제 50%)과 다를 때 event의 c(T)가 어떻게 바뀌는지는 재지 않았다(미측정) · 앱 여러 대에서는 무효화가 대 안에서만 일어나 화면 나이가 TTL 없는 무기한 낡음이 될 수 있다(설계-4 — 기본값 교체 전에 단일 인스턴스 전제를 문서에 명시할지).
 
 ### N00f. (2026-11-22) ADR-019 좌석 맵 조회 1단계 — `docs/plans/2026-11-22/adr-019-seat-map-query/` · 브랜치 `feat/adr-019-seat-map-query` · PR 전
 
