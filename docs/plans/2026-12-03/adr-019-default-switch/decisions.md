@@ -28,3 +28,10 @@
 - 질문: ADR-019 기본값 교체 명세에 합의할까요? (docs/plans/2026-12-03/adr-019-default-switch/requirement-spec.md)  ① 기본값: 코드 기본값과 application.yml을 함께 바꿉니다. mode=event, cache-form=bytes, bytes-encoding=gzip(지금도 gzip)입니다. ② 응답 압축: 서버 전체 압축은 켜지 않습니다. 좌석 맵만 바이트 캐시의 gzip으로 나갑니다. ③ 맞지 않는 구성: sweep이 아닌 만료 방식을 키 없이 띄우면 기동을 거부하고, 처음 나오는 거부 메시지에 seat.seat-map.mode=none을 안내합니다. ④ 다른 기동 검사의 거부 메시지가 lazy-sweep · derived로 띄우라고 안내하는 곳에는 좌석 맵 안내를 함께 넣습니다. 안내대로 띄웠는데 다시 거부되는 일을 막기 위해서입니다. ⑤ 테스트 프로필은 none으로 둡니다. 새 기본값은 blind 계약 테스트 7종이 검증합니다. ⑥ 좌석 맵 동작 코드는 바꾸지 않습니다. application.yml 주석과 README에 '앱 한 대 전제(여러 대면 none 또는 redis를 명시)'를 적습니다. ⑦ 검증: 전체 테스트, 스모크 3종, 듀얼 리뷰 루프(최대 3회)를 거칩니다. 끝나면 결과를 보고한 뒤 push · PR · 병합까지 진행합니다.
 - 선택지: 합의, auto로 진행 (Recommended) / 고칠 것 있음
 - 답: 합의, auto로 진행 (Recommended)
+
+## 2026-12-03 22:32:25 (toolu_019rA2msuVCwhf2cx7pWkjEJ)
+
+### 테스트 프로필
+- 질문: 테스트 프로필을 어떻게 둘까요? 명세에는 'seat-map.mode: none 한 줄'과 '기존 테스트 단언은 바꾸지 않고 지금 구성 그대로 돈다'를 함께 적었습니다. 그런데 담는 형태(cache-form)의 기본값이 bytes로 바뀌면, 모드만 지정하는 기존 시험(ttl · redis · event)이 bytes로 돌게 되고 '기본 objects' 단언이 깨집니다. 구현 워커는 프로필에 cache-form: objects 줄을 하나 더 넣어 둘째 조건을 지켰고, 두 리뷰어는 둘 다 이것이 합의와 다르다고 짚었습니다. 전체 테스트는 지금 방식으로 1891건 모두 통과했습니다.
+- 선택지: 프로필 두 줄 유지 (Recommended) / 한 줄만 + 시험에 명시
+- 답: 프로필 두 줄 유지 (Recommended)

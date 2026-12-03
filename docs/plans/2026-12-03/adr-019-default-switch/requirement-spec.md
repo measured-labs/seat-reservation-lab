@@ -20,6 +20,8 @@
   2. 맞지 않는 구성(sweep 아닌 만료 방식 + 좌석 맵 키 없음) = **거부 + 안내** — 자동으로 none이 되지 않는다(ADR-015 · 017 · 018 기본값 교체와 같은 방식).
   3. 기존 테스트 = **테스트 프로필에서 none** — `application-test.yml`에 `seat.seat-map.mode: none` 한 줄. 새 기본값은 새 계약 테스트가 본다.
   4. stakes · 자율성 · 발행 = **높음 · auto · 병합까지**(결과 보고 뒤 push · PR · 병합).
+- 재합의(2026-12-03 · 리뷰 루프 1 — `decisions.md`):
+  5. 테스트 프로필 = **두 줄 유지**(`seat-map.mode: none` · `cache-form: objects`) — E5 안의 '한 줄'과 '기존 단언 무변경 · 지금과 같은 구성'이 충돌(cache-form 기본이 bytes가 되면 mode만 주는 1단계 시험이 bytes로 돌고 `Adr019BytesDefaultObjectsTest` '기본 objects' 단언이 깨짐) → 둘째를 지키는 쪽. '기본 objects' 이름의 시험이 프로필 값을 본다는 점은 시험 주석으로 밝힌다. Q/A 3 · E5 · 가정 1의 '한 줄'을 이것으로 읽는다.
 
 ---
 

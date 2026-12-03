@@ -10,6 +10,11 @@
 | 12-03 21:0x | blind 워커 회수(Opus · 176,879 토큰 · 20:45~20:55 · worktree agent-a9ba8eb33072b0e11 · 기준 01924e40e): adr019default 3파일 11건(Contract 4 · Boot 4 · Http 3 — test 프로필은 `spring.config.location=classpath:/application.yml`로 넘음 · Adr017 · 018 선례) · 구현 전 실행 exit 1 · 통과 4 · 실패 7 · 건너뜀 0 — 실패 7 모두 계약 원인(`expected: <EVENT> but was: <NONE>` · lazy 계열 '떴다' · gzip 요청 Content-Encoding=null · 교차 안내 없음) · 구현 전 통과 4 = 회귀 방지 · 대조(5-2 압축 꺼짐 · 5-6 비압축 · 5-6 대조 · 5-5 none + lazy) · 해석: §5 6 대상 = 404 오류 JSON(업무 API 성공 응답은 모두 2KB 미만) · §5 7 메시지는 lazy 정리 검사 하나뿐 · 위험 보고: `Adr019BytesDefaultObjectsTest`가 'ttl + 기본 objects'를 단언(P19_TTL 명시라 test 프로필 none이 막지 못함 — E5 충돌 가능 · 전체 시험에서 확인) · 명세 §3 test-contract-bytes 경로 정정 | 구현 회수 대기(복사는 구현 회수 뒤) |
 | 12-03 21:5x | 구현 워커 회수(Opus · 208,230 토큰 · 20:44~21:48 · 커밋 안 함): 기본값 EVENT · BYTES(코드 · yml) · 앱 한 대 전제 · 서버 압축 안 켬 주석 · 테스트 프로필 none + **cache-form objects(진행 중 결정 — 명세 E5 '한 줄'과 다름: mode만 주는 1단계 시험 · `Adr019BytesDefaultObjectsTest` 단언을 지금 구성으로 지키려면 필요 · 단언 무변경 · 메인 수용)** · E4: 좌석 맵 거부 메시지에 확정 current · 묶음 끄기 조건부 안내(`Adr018ContractGapTest` ⑦ 단언 유지 — ADR-018 8f4acf614 선례 · SeatConfirmProperties 주입 · 판정식 무변경) · lazy 정리 검사 메시지 + `NONE_HINT` · 보상 메시지 2곳 + `NONE_HINT`(Flyway 끔에서 보상 @PostConstruct가 먼저 거부 — 실측) · 새 시험 SeatMapDefaultStartupHintTest 3(수정 전 3/3 실패 — `[seat.seat-map.mode=event 는 … sweep에서만 쓴다 …]` 등) · 고장 내기 2줄 → 2건 실패 · 관련 85 · 0 · 전체 `--rerun` exit 0 · 1891 · 실패 0 · 건너뜀 30 · 남긴 것: `SeatMapChanges.kt:17` 주석(금지 파일) · 시험 이름 · README:171 · `ops/expiry-mode-cutover/README.md:39`(T03 문서) | 회수 확인 |
 | 12-03 22:0x | 메인 회수: diff 범위 확인(main 4파일 · yml 2 · 시험 주석 4 · 새 시험 1 — 동작 파일 diff 0 · check 조건식 무변경) · blind 3파일 본 트리 복사 → adr019default 11 + 힌트 3 = 14 · 실패 0 · 건너뜀 0(exit 0) · 고장 내기 재실행: `CompensationScheduling` `!= SWEEP` → `== SWEEP` → `Flyway 끔 · lazy · PG 주소 없음 — 첫 거부 메시지에 [seat.seat-map.mode=none]가 모두 있어야 한다` 실패 → 되돌림 확인 · code 커밋 86f397ac4(구현) · 424a42de2(blind 시험) · 합친 트리 `./gradlew cleanTest test --rerun` 백그라운드(scratchpad/t03-full.log) | 리뷰 루프 1 packet |
+| 12-03 22:1x | 리뷰 루프 1 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr019d/rv1 · base 01924e40e · **리뷰한 SHA cd2958a98**(코드 = 424a42de2) · diff 765줄 · spec · related-raw 106줄 · 미러 = main-app · reconcile-core · reconciler-app · mock-pg · ops · docs/adr · 1 · 2단계 계약 · ADR-018 기본값 교체 명세 · README · gradle — 모든 log.md · measurement-log · NEXT · k6 결과 제외) · 보안 스캔: 키 패턴 0 · 내부 IP 3곳 가림(ADR-002 · 012 미러) · password 일치는 시험 매개변수 이름 · UUID token(오탐) · 홈 경로 0 → codex high ∥ Opus 리뷰어 | 리뷰 1 실행 중 |
+| 12-03 22:3x | 리뷰 루프 1 회수: codex high 지적 2(중간 2) ∥ Opus(167,467 토큰) 지적 5(중간 3 · 낮음 2) → A1~A5(ledger) · 사고: 재현 worktree를 전체 체크아웃하다 디스크 가득(k6 결과 tracked) — 만들다 실패한 worktree 자동 정리 · blind worktree(6.7G — 새 파일 3개가 본 트리 커밋과 같음 diff 확인) 제거 → 여유 11G · 재현 worktree는 sparse(k6 · docs 제외 · 4MB)로 다시(scratchpad/wt-d1 · cd2958a98) · 메인 재현 Rv1ReproTest: A3 실행 재현(Flyway 끔 + lazy + current + 보상 none → 첫 거부 = 묶음 검사 · 좌석 맵 안내 없음) · A1 실행 재현(lazy-sweep + none + current + 묶음 끔 + PG → 보상 검사가 다시 거부 · lazy는 정리 검사가 다시 거부) · codex 종합 감사(high): A5 대안 정정(한 줄 + 시험에 F_OBJECTS 명시 — 단언 무변경) · A3은 묶음 검사의 보상 분기도 대상 · A4는 A로 되돌릴 때 재정의 제거도 적어야 → 수용 · 사용자 결정 A5 '프로필 두 줄 유지' → 명세 재합의 5 | 수정 워커 |
+| 12-03 22:5x | 합친 트리(424a42de2 코드) `./gradlew cleanTest test --rerun` exit 0(48분 30초) · main-app XML 356 · 1902(= 1888 + 힌트 3 + blind 11) · 실패 0 · 오류 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler-app 6 · 0 → 가정 1 실증(프로필 두 줄로 기존 시험 무변경 통과) · 리뷰 루프 1 수정 워커(Opus · sparse worktree wt-d1 · 커밋 안 함 · patch로 회수) 실행 중 | — |
+| 12-03 23:1x | 수정 워커 회수(Opus · 145,571 토큰 · 22:33~22:52 · wt-d1 · patch 231줄 5파일): A1 `keepExpiryHint`(확정 current · 묶음 끔 · 보상 none · lazy 정리 schedule — 지금 설정에서 맞지 않는 키만 · 판정 무변경 · 인자 compensation · holdGroup) · A2 새 시험 ⑤(좌석 맵 none 명시로 규칙 1 메시지) · A3 묶음 검사 두 분기 + NONE_HINT(인자 hold) · A5 주석 · 새 시험 ④(안내대로 고치면 다시 거부 없음 — lazy-sweep · derived · lazy) · 수정 전 Rv1ReproTest 실패 2 · 수정 후 81 중 80 통과(실패 1 = 옛 안내만 따르는 R-A1 — 보상 none을 안 줘 거부가 맞음 · 지움) · 고장 내기 4건 실패 확인 · 메인: patch 본 트리 적용(충돌 없음) · 관련 57 · 0 · 0(exit 0) · **메인 고장 내기 재실행: HoldGroupStartupCheck.kt:75 보상 분기 `$seatMapHint` 지움 → ② 통과(exit 0) — Flyway 끔 @PostConstruct 순서에 기대는 시험(워커 실행에선 실패 · 이번엔 좌석 맵 검사가 먼저 거부)** → 복구 확인 · 결정적 직접 호출 시험 보강 워커(Opus · 본 트리) | 보강 워커 실행 중 |
+| 12-03 23:1x | **정정**: 직전 행의 '② 통과 — 순서에 기대는 시험'은 메인 고장 내기 실수였다 — sed 치환(`\$DISABLE_HINT\$seatMapHint`)이 줄을 바꾸지 못해 고장 없이 돌린 것(이번에 같은 sed 뒤 grep 1 = 안 바뀜으로 확인). python으로 확실히 지우고 다시: SeatMapStartupHintDirectTest 3 중 실패 1(`묶음 보상 분기(AUTH_CAPTURE) · LAZY — 좌석 맵 none 안내 있어야 한다`) · SeatMapDefaultStartupHintTest 5 중 실패 1(`Flyway 끔 · lazy · 묶음 보상 분기(auth-capture) — 첫 거부 메시지에 [seat.seat-map.mode=none]가 모두 있어야 한다`) → 복구(백업 · grep 1) · 보강 워커 회수(Opus · 89,014 토큰 · 23:01~23:05): 새 SeatMapStartupHintDirectTest 3(묶음 32경우 · 보상 12 + 36경우 · keepExpiryHint 48경우 — Spring 없이 직접 호출) · ② 위 주석 2줄('순서에 따라 결정적이지 않다' — 메인 실수에서 나온 주석이라 사실과 다름 → 지운다) · 고장 내기 4건 실패 확인 · 19 · 0 · 0 | 코드 커밋 |
 
 ## 요구 대조
 
@@ -24,7 +29,7 @@
 | T01 | spec §2 E4 | 키 없이 좌석 맵 때문에 거부될 때 첫 거부 메시지(Flyway 켬 · 끔)에 `seat.seat-map.mode=none` 안내 | SeatMapStartupCheck.kt:44-46 · CompensationScheduling.kt:92 · :95 · :104 · 86f397ac4 | 열림 |
 | T01 | spec §2 E4 | sweep 아닌 만료 방식을 안내하는 다른 기동 검사 메시지에 좌석 맵 안내 함께 | HoldStrategyStartupCheck.kt:288-289 · 86f397ac4 | 열림 |
 | T01 | spec §2 E6 · §4 | 좌석 맵 동작 코드 · 판정 조건 무변경 | 86f397ac4 — SeatMapView · Changes · Push · 컨트롤러 · 변환기 diff 0 · check 조건식 diff 0 | 열림 |
-| T01 | spec §8 가정 1 | 기본값 + 프로필 줄로 전체 테스트 통과(기존 단언 무변경) | 워커 전체 1891 · 0 · 30(86f397ac4 내용) · 합친 트리 재실행 중 | 열림 |
+| T01 | spec §8 가정 1 | 기본값 + 프로필 줄로 전체 테스트 통과(기존 단언 무변경) | 워커 전체 1891 · 0 · 30 · 합친 트리 1902 · 0 · 30(log 22:5x) | 열림 |
 | T02 | spec §5 1 | blind: 코드 기본값 시험 | Adr019DefaultContractTest `5-1` · 424a42de2 | 열림 |
 | T02 | spec §5 2 | blind: yml 바인딩 · server.compression 꺼짐 시험 | Adr019DefaultContractTest `5-2` 둘 · 424a42de2 | 열림 |
 | T02 | spec §5 3 | blind: 키 없음 + sweep 기동 · gzip/비gzip 응답 · 무효화 · 캐시 source 시험 | Adr019DefaultHttpTest `5-3` · 424a42de2 | 열림 |
@@ -38,9 +43,18 @@
 | T03 | spec §2 E7 · §1 Q/A 1 | README(진행 상황 · ADR 표 · 구조 문단 · 앱 한 대 전제 · 서버 압축 안 켠 까닭) | | 열림 |
 | T03 | spec §0 Q/A 1 · §9 03 | NEXT 갱신(N00g ① 완료 · 서버 압축 안 켠 까닭) | | 열림 |
 | T03 | spec §9 03 | 측정 로그 1행 | | 열림 |
+| T03 | 리뷰 A4(2026-12-03 루프 1 채택 — 함께 바뀌어야 하는 곳) | `ops/expiry-mode-cutover/README.md` 4단계 좌석 맵 none · 묶음 끔 · 되돌릴 때 제거 | | 열림 |
 | T03 | spec §7 | push · PR · 병합(결과 보고 뒤) | | 열림 |
 
 ## 리뷰 ledger
+
+| id | task | 루프 | 출처 | 근거 | repro | impact | need | 판정 | status |
+|---|---|---|---|---|---|---|---|---|---|
+| A1 | T01 | 1 | codex 1 · opus 4 | SeatMapStartupCheck.kt:44-46 · CompensationScheduling.kt:101-104 | 실행 — cd2958a98 · Rv1ReproTest R-A1 · `다시 거부: [seat.compensation.mode=refund는 결제 시작이 있는 확정 모드…]`(lazy-sweep) · lazy는 정리 검사 | 계약 | 반드시 필요 | 채택 — E4 '안내대로 띄웠는데 다시 거부되는 일이 없게' · 좌석 맵 메시지가 sweep 아닌 만료로 뜨는 데 필요한 키를 지금 설정 기준으로 모두(보상 none · lazy 정리 schedule 포함) | open |
+| A2 | T01 | 1 | opus 1 | Adr018ContractGapTest.kt:21,48-52 · HoldStrategyStartupCheck.kt:335 | 코드로만 확인 — ② 테스트 공백 | 검증 | 반드시 필요 | 채택 — 규칙 1 메시지 안내를 보는 새 시험(좌석 맵 none 명시로 규칙 1에 닿게 · 기존 단언 무변경) | open |
+| A3 | T01 | 1 | opus 2 · 감사 | HoldGroupStartupCheck.kt:58-68 | 실행 — cd2958a98 · Rv1ReproTest R-A3 · 첫 거부 `seat.hold-group.enabled=true는 seat.confirm.mode=conditional-extend에서만 쓴다 …` · 좌석 맵 안내 없음 | 계약 | 반드시 필요 | 채택 — E4 첫 문장 · 묶음 검사 두 분기(확정 · 보상)에 만료 방식이 sweep 아니면 NONE_HINT | open |
+| A4 | T03 | 1 | opus 3 · 감사 | ops/expiry-mode-cutover/README.md:39-41 | 코드로만 확인 — ① 문서 | 문서 | 반드시 필요 | 채택 — task 03 문서(B·C·D 전환에 좌석 맵 none · 묶음 끔 · A로 되돌릴 때 그 재정의 제거) | open |
+| A5 | T01 | 1 | codex 2 · opus 5 · 감사 | application-test.yml:17-19 | 해당 없음 — 명세 | 문서 | 하면 좋다 | open question → 사용자 결정 '프로필 두 줄 유지'(재합의 5) · 시험 주석으로 밝힘 | open |
 
 ## CS 이슈
 
