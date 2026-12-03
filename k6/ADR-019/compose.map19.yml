@@ -1,0 +1,24 @@
+# ADR-019 측정 오버레이(좌석 맵 조회 방식 — 측정 명세 docs/plans/2026-11-22/adr-019-measurement · 하네스 설계 §2 · 계약 INTERFACE.md §2).
+#   ADR-009 compose.yml + compose.tmpfs.yml + ADR-014 compose.expiry.yml(이미지 고정 seatlab-app:<APP_TAG> · pull_policy never · 앱 nofile 65,536) 위에 얹는다:
+#   docker compose -p <프로젝트> -f k6/ADR-009/compose.yml -f k6/ADR-009/compose.tmpfs.yml -f k6/ADR-014/compose.expiry.yml -f k6/ADR-019/compose.map19.yml …
+#   경로는 첫 파일(k6/ADR-009)의 폴더 기준 — 이 파일은 경로를 쓰지 않는다. 앱 1대(Q/A 19).
+# 앱(app): SPRING_APPLICATION_JSON을 통째로 바꾼다(앞 오버레이의 JSON은 쓰지 않는다). 셀마다 다른 것 = seat.seat-map.*(mode · ttl · cache-form · bytes-encoding ·
+#   push.enabled)와 server.compression.enabled뿐이다(M2). 값은 run19.sh가 plan19.py --render app_env로 넘긴다 — application.yml 기본값은 바꾸지 않는다(M6).
+#   server.compression.mime-types = application/json(JSON 응답만 — SSE text/event-stream은 압축하지 않는다 · Q/A 2) · min-response-size는 기본(2KB).
+#   hold.expiry-mode = sweep(event · push의 기동 조건 · 모든 셀 같게) · hold.ttl 5분(가정 2 — 회차 부하 < TTL) · 배치 10초 · 좌석 전략 기본.
+#   compensation.mode = none(흉내 PG 없이 띄운다 — application.yml 안내) · 확정 · 묶음 홀드 · Flyway 위치는 앱 기본값 그대로(configprops로 대조하지 않는 키는 측정 경로 밖).
+#   풀 10 · Tomcat 연결 상한 20,000(ADR-014 측정-1 R5 ① — 앞 오버레이 JSON과 같은 값).
+#   힙 = ADR-009 compose.yml의 MaxRAMPercentage=75 × APP_MEM(plan19 RES — ADR-010 2g · 세대형 ZGC). 늘리면 APP_MEM을 모든 셀 같게(Q/A 18).
+#   변수 기본값은 실패하지 않는 값이다 — 잘못 뜬 셀은 configprops 대조(plan19.py --config-check → cond-config-mismatch)가 잡는다.
+services:
+  app:
+    environment:
+      SPRING_APPLICATION_JSON: >-
+        {"seat":{"seat-map":{"mode":"${MAP_MODE:-none}","ttl":"${MAP_TTL:-1s}","cache-form":"${MAP_CACHE_FORM:-objects}",
+                             "bytes-encoding":"${MAP_BYTES_ENCODING:-gzip}","push":{"enabled":${MAP_PUSH:-false}}},
+                 "hold":{"expiry-mode":"sweep","ttl":"${HOLD_TTL:-300s}","expiry-interval":"${EXPIRY_INTERVAL:-10s}","strategy":"pessimistic-nowait","critical-section-delay":"0s"},
+                 "compensation":{"mode":"none"}},
+         "spring":{"datasource":{"hikari":{"maximum-pool-size":${POOL_SIZE:-10}}},
+                   "data":{"redis":{"host":"redis","port":6379}}},
+         "server":{"compression":{"enabled":${COMPRESSION:-false},"mime-types":"application/json"},
+                   "tomcat":{"max-connections":${TOMCAT_MAX_CONNECTIONS:-20000}}}}

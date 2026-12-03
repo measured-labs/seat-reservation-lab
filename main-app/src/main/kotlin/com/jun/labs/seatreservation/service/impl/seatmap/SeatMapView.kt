@@ -3,6 +3,8 @@ package com.jun.labs.seatreservation.service.impl.seatmap
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.jun.labs.seatreservation.domain.SeatStatus
+import com.jun.labs.seatreservation.service.SeatMapBytesEncoding
+import com.jun.labs.seatreservation.service.SeatMapCacheForm
 import com.jun.labs.seatreservation.service.SeatMapMode
 import com.jun.labs.seatreservation.service.SeatMapProperties
 import com.jun.labs.seatreservation.service.impl.expiry.SeatMapEntry
@@ -10,14 +12,32 @@ import com.jun.labs.seatreservation.service.impl.expiry.SeatMapQuery
 import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
+import java.io.ByteArrayOutputStream
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.CRC32
+import java.util.zip.DataFormatException
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import java.util.zip.Inflater
 
 /** 좌석 맵 응답 한 칸(ADR-019 설계-1) — 화면이 묻는 것은 '지금 고를 수 있나' 하나다. 누구의 홀드인지 · HELD와 RESERVED의 구별은 내지 않는다 */
 data class SeatMapSeat(val seatId: Long, val section: String, val rowNo: Int, val seatNo: Int, val available: Boolean)
+
+/**
+ * bytes 형태(`seat.seat-map.cache-form=bytes`)의 응답 본문 — 맵을 DB에서 읽은 그 순간 앱 ObjectMapper로 직렬화한 JSON을 `seat.seat-map.bytes-encoding` 형태 하나로 담는다
+ * ([gzipped]면 그 gzip · 아니면 JSON 그대로).
+ * ponytail: gzip을 담았는데 gzip을 받지 않는 요청은 응답마다 푼다([json] — 직렬화보다 싸다). 그런 요청이 많은 셀은 identity로 띄운다(재합의 2 Q/A 14 · 15).
+ */
+class SeatMapBody(val bytes: ByteArray, val gzipped: Boolean) {
+    fun json(): ByteArray = if (gzipped) GZIPInputStream(bytes.inputStream()).use { it.readBytes() } else bytes
+}
 
 /** 푸시의 변경 한 칸 — 보낼 때 다시 읽은 지금 보이는 상태 */
 data class SeatMapChange(val seatId: Long, val available: Boolean)
@@ -30,6 +50,9 @@ data class SeatMapChange(val seatId: Long, val available: Boolean)
  *   Redis 접근은 좌석 맵 전용 클라이언트([SeatMapRedis] — 짧은 제한 시간)로만 한다
  * 세대 번호(설계-3 첫째 순서): 무효화가 회차 세대를 올린다. 적재는 DB를 읽기 전에 본 세대가 그대로일 때만 하고, 꺼낼 때도 세대가 같은 항목만 쓴다 —
  * DB를 읽은 뒤 · 적재 전에 무효화가 끼어든 옛 맵은 나가지 않는다. 전체 비움(loadtest 초기화)은 모든 회차의 세대를 함께 올린다(epoch).
+ * 캐시 형태(`seat.seat-map.cache-form`): objects는 좌석 목록을 담는다([seats]) · bytes는 DB를 읽은 직후([SeatMapTestHooks.afterDbRead] 뒤 · 적재 전)
+ * 응답 바이트([SeatMapBody])를 한 번 만들어 담는다([body]). 세대 번호 · TTL 판정 · Redis 실패 격리 · 지표는 두 형태가 같은 경로를 지난다.
+ * 형태 하나만 담는다: [servesBytes]면 [body]만 · 아니면 [seats]만 쓴다(다른 쪽은 IllegalStateException — 다른 형태의 캐시를 채우지 않는다). 앱 메모리 캐시는 형태마다 따로 둔다([localSeats] · [localBodies]).
  */
 @Component
 class SeatMapView(
@@ -42,16 +65,21 @@ class SeatMapView(
 ) {
     private val mode = properties.mode
     private val ttl = properties.ttl
+
+    /** 컨트롤러가 [body]로 답하나 — none은 담을 캐시가 없어 bytes여도 objects와 같다([seats]) */
+    val servesBytes: Boolean = properties.cacheForm == SeatMapCacheForm.BYTES && mode != SeatMapMode.NONE
     private val fromDb = meters.counter(REQUESTS_METRIC, "mode", mode.tag, "source", "db")
     private val fromCache = meters.counter(REQUESTS_METRIC, "mode", mode.tag, "source", "cache")
     private val age = meters.timer(AGE_METRIC, "mode", mode.tag)
 
-    private val local = ConcurrentHashMap<Long, Cached>()
+    private val gzipBodies = properties.bytesEncoding == SeatMapBytesEncoding.GZIP
+    private val localSeats = ConcurrentHashMap<Long, Cached<List<SeatMapSeat>>>()
+    private val localBodies = ConcurrentHashMap<Long, Cached<SeatMapBody>>()
     private val generations = ConcurrentHashMap<Long, Long>()
     private val epoch = AtomicLong()
 
     private data class Stamp(val epoch: Long, val generation: Long)
-    private class Cached(val seats: List<SeatMapSeat>, val readAt: Instant, val stamp: Stamp)
+    private class Cached<T>(val value: T, val readAt: Instant, val stamp: Stamp)
 
     /** Redis 값 — 읽기 시작 시각(ISO-8601) · DB를 읽기 전에 본 초기화 세대([REDIS_EPOCH_KEY]) · 맵 */
     private data class RedisEntry(val readAt: String, val epoch: Long, val seats: List<SeatMapSeat>)
@@ -59,15 +87,27 @@ class SeatMapView(
     /** 초기화 세대 올림이 실패한 인스턴스가 Redis를 건너뛰는 끝 시각(앱 Clock) — 그때까지 DB로 답한다(R2-B) */
     @Volatile private var redisBypassUntil: Instant = Instant.MIN
 
-    fun seats(scheduleId: Long): List<SeatMapSeat> = when (mode) {
+    /** 좌석 목록(objects · none — [servesBytes]가 거짓일 때만) */
+    fun seats(scheduleId: Long): List<SeatMapSeat> {
+        check(!servesBytes) { "seat.seat-map.cache-form=bytes(mode가 none이 아님)에서는 body만 쓴다 — 좌석 목록 캐시를 채우지 않는다" }
+        return seatsOf(scheduleId)
+    }
+
+    private fun seatsOf(scheduleId: Long): List<SeatMapSeat> = when (mode) {
         SeatMapMode.NONE -> {
             val readAt = clock.instant()
             val seats = readDb(scheduleId)
             SeatMapTestHooks.afterDbRead?.invoke(scheduleId)
             respond(seats, readAt, fromDb)
         }
-        SeatMapMode.TTL, SeatMapMode.EVENT -> local(scheduleId)
-        SeatMapMode.REDIS -> redis(scheduleId)
+        SeatMapMode.TTL, SeatMapMode.EVENT -> local(scheduleId, localSeats) { it }
+        SeatMapMode.REDIS -> redis(scheduleId, objectsInRedis)
+    }
+
+    /** bytes 형태의 응답 본문(ttl · redis · event — [servesBytes]일 때만) */
+    fun body(scheduleId: Long): SeatMapBody {
+        check(servesBytes) { "seat.seat-map.cache-form=bytes · mode가 none이 아닐 때만 쓴다" }
+        return if (mode == SeatMapMode.REDIS) redis(scheduleId, bytesInRedis) else local(scheduleId, localBodies, ::toBody)
     }
 
     /** 캐시를 거치지 않고 DB를 읽는다(SSE 첫 맵 — 설계-3 셋째 문단) */
@@ -80,7 +120,8 @@ class SeatMapView(
     /** event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고 항목을 지운다 */
     fun invalidate(scheduleId: Long) {
         generations.merge(scheduleId, 1L, Long::plus)
-        local.remove(scheduleId)
+        localSeats.remove(scheduleId)
+        localBodies.remove(scheduleId)
     }
 
     /**
@@ -92,7 +133,9 @@ class SeatMapView(
      */
     fun clearAll() {
         epoch.incrementAndGet()
-        local.clear()
+        localSeats.clear()
+        localBodies.clear()
+        forgetVerified()
         if (mode != SeatMapMode.REDIS) return
         try {
             redis.increment(REDIS_EPOCH_KEY)
@@ -105,15 +148,17 @@ class SeatMapView(
 
     private fun stamp(scheduleId: Long) = Stamp(epoch.get(), generations[scheduleId] ?: 0L)
 
-    private fun local(scheduleId: Long): List<SeatMapSeat> {
+    /** [make] = DB에서 읽은 맵 → 캐시에 담을 형태(objects는 그대로 · bytes는 [toBody]) */
+    private fun <T : Any> local(scheduleId: Long, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
         val before = stamp(scheduleId)
         val now = clock.instant()
-        local[scheduleId]?.takeIf { it.stamp == before && fresh(it.readAt, now) }?.let { return respond(it.seats, it.readAt, fromCache) }
+        cache[scheduleId]?.takeIf { it.stamp == before && fresh(it.readAt, now) }?.let { return respond(it.value, it.readAt, fromCache) }
         val readAt = clock.instant()
         val seats = readDb(scheduleId)
         SeatMapTestHooks.afterDbRead?.invoke(scheduleId)
-        if (stamp(scheduleId) == before) local[scheduleId] = Cached(seats, readAt, before)
-        return respond(seats, readAt, fromDb)
+        val value = make(seats)
+        if (stamp(scheduleId) == before) cache[scheduleId] = Cached(value, readAt, before)
+        return respond(value, readAt, fromDb)
     }
 
     /** event는 무효화 전까지 · ttl은 읽기 시작 + TTL 전까지(정각 = 지남) */
@@ -123,30 +168,163 @@ class SeatMapView(
      * 값과 초기화 세대를 한 번에(MGET) 읽는다. 꺼내 쓰는 조건 = 세대가 지금 세대와 같고 · 읽기 시작 + TTL 전. 적재는 DB를 읽기 전에 본 세대를 싣는다 —
      * 그 사이 초기화가 세대를 올렸으면 그 적재는 아무도 꺼내 쓰지 않는다. 세대를 모르면(읽기 실패) 적재하지 않는다.
      */
-    private fun redis(scheduleId: Long): List<SeatMapSeat> {
+    private fun <T : Any> redis(scheduleId: Long, form: RedisForm<T>): T {
         val readAt = clock.instant()
-        if (readAt.isBefore(redisBypassUntil)) return respond(readDb(scheduleId).also { SeatMapTestHooks.afterDbRead?.invoke(scheduleId) }, readAt, fromDb)
-        val key = "$REDIS_KEY_PREFIX$scheduleId"
+        if (readAt.isBefore(redisBypassUntil)) return respond(form.make(readDb(scheduleId).also { SeatMapTestHooks.afterDbRead?.invoke(scheduleId) }), readAt, fromDb)
+        val key = "${form.keyPrefix}$scheduleId"
         var current: Long? = null
         try {
             val (raw, epochRaw) = redis.getWithEpoch(key, REDIS_EPOCH_KEY)
             current = epochRaw?.toLong() ?: 0L
-            // 읽을 수 없는 값(JSON · 시각 형식) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다)
-            val entry = raw?.let { mapper.readValue<RedisEntry>(it).let { e -> Triple(Instant.parse(e.readAt), e.epoch, e.seats) } }
-            if (entry != null && entry.second == current && readAt.isBefore(entry.first.plus(ttl))) return respond(entry.third, entry.first, fromCache)
+            // 읽을 수 없는 값(JSON · 시각 · base64 형식 · 길이 · 본문 크기 상한 초과 · CRC32 · 값의 회차가 키와 다름 · gzip이 끝까지 풀리지 않음 · 풀어 낸 크기 상한 초과 · 본문이 응답 JSON이 아님) — 없는 것으로 보고 DB로(조용히 넘기지 않는다: get 실패로 센다).
+            // decode가 null = 모든 칸이 온전하지만 이 인스턴스가 쓰지 않는 값(담은 형태가 설정과 다름) — 실패가 아닌 미스
+            val entry = raw?.let { form.decode(scheduleId, it) }
+            if (entry != null && entry.epoch == current && readAt.isBefore(entry.readAt.plus(ttl))) return respond(entry.value, entry.readAt, fromCache)
         } catch (e: Exception) {
             redisFailure("get", scheduleId, e)
         }
         val seats = readDb(scheduleId)
         SeatMapTestHooks.afterDbRead?.invoke(scheduleId)
+        val value = form.make(seats)
         if (current != null) {
             try {
-                redis.set(key, mapper.writeValueAsString(RedisEntry(readAt.toString(), current, seats)), ttl.plus(REDIS_EXPIRY_SLACK))
+                redis.set(key, form.encode(scheduleId, RedisValue(readAt, current, value)), ttl.plus(REDIS_EXPIRY_SLACK))
             } catch (e: RuntimeException) {
                 redisFailure("put", scheduleId, e)
             }
         }
-        return respond(seats, readAt, fromDb)
+        return respond(value, readAt, fromDb)
+    }
+
+    /** Redis에서 꺼낸 값 — 읽기 시작 시각 · 그때 본 초기화 세대 · 담은 형태 */
+    private class RedisValue<T>(val readAt: Instant, val epoch: Long, val value: T)
+
+    /** 캐시 형태별 Redis 키 · 값 형식 — encode · decode의 첫 인자는 회차 */
+    private class RedisForm<T : Any>(
+        val keyPrefix: String,
+        val make: (List<SeatMapSeat>) -> T,
+        val encode: (Long, RedisValue<T>) -> String,
+        /** null = 손상은 아니지만 이 인스턴스가 쓰지 않는 값(미스) · 읽을 수 없는 값은 던진다(get 실패) */
+        val decode: (Long, String) -> RedisValue<T>?,
+    )
+
+    /** objects: `seatmap:{회차}` = JSON `{readAt, epoch, seats}`(1단계 그대로) */
+    private val objectsInRedis = RedisForm<List<SeatMapSeat>>(
+        REDIS_KEY_PREFIX,
+        { it },
+        { _, v -> mapper.writeValueAsString(RedisEntry(v.readAt.toString(), v.epoch, v.value)) },
+        { _, raw -> mapper.readValue<RedisEntry>(raw).let { RedisValue(Instant.parse(it.readAt), it.epoch, it.seats) } },
+    )
+
+    /**
+     * bytes: `seatmap-bytes:{회차}` = `{회차} {초기화 세대} {읽기 시작 시각 ISO-8601} {gzip|identity} {본문 바이트 수} {무결성 CRC32 16진} {본문}` — 공백으로 일곱 칸.
+     * 무결성 = CRC32(머리 다섯 칸을 값에 적힌 글자 그대로 공백으로 이은 `{회차} {세대} {시각} {형태} {길이} `(끝 공백 포함 · UTF-8) 다음에 담은 본문 바이트)
+     * ([valueCrc]) — 머리 칸 한 글자가 바뀐 값도 손상이다. 본문만 덮던 옛 값은 무결성이 맞지 않아 get 실패 → DB가 지금 형식으로 다시 담는다.
+     * 값은 자기 회차를 담는다 — 값의 회차가 키의 회차와 다르면(다른 회차 키에 쓴 값) 읽을 수 없는 값이다. 회차 칸이 없는 옛 형식(여섯 칸)도 읽을 수 없는 값이다
+     * (둘째 칸이 시각이라 세대로 읽히지 않는다 — get 실패 → DB가 지금 형식으로 다시 담는다).
+     * 본문 = 담은 형태 하나(gzip이면 base64 · identity면 JSON 문자열 그대로 — UTF-8 왕복이 바이트를 보존한다). 키를 objects와 나눈다(형태를 바꿔 다시 띄워도
+     * 남은 objects 값을 읽을 수 없는 값으로 세지 않게). 담은 형태가 이 인스턴스 설정(bytes-encoding)과 다른 값(셀을 바꿔 다시 띄울 때 TTL 안에 남은 값)은
+     * 적중으로 쓰지 않고 미스로 본다 — DB에서 지금 형태로 다시 담는다(그 셀의 전송 형태 하나만 쓴다). 손상이 아니므로 get 실패로 세지 않는다.
+     * 검사 순서(하나라도 실패 = 읽을 수 없는 값 → get 실패 → DB): ① 칸 — 회차(키와 같음) · 세대 · 시각 · 형태 표지 · 길이 칸이 본문 크기 상한([GUNZIP_LIMIT]) 이하 ·
+     * 본문 글자 수가 길이 칸과 맞을 수 있음(base64 디코딩 · 바이트 변환 전에 — 큰 값을 바이트로 바꾸지 않는다) · base64 · 본문 길이와 무결성(값에 실린 것과 비교 ·
+     * 압축을 풀지 않는다). 매번 본다. ② 본문 내용 — 이 인스턴스가 처음 보는 값만([verified]에 없을 때): 본문(gzip이면 끝까지 푼 것 — [gunzipWhole] · 풀어 낸 크기 상한 [GUNZIP_LIMIT])이
+     * objects 응답과 같은 JSON인가([requireSeatMapJson] — 좌석 목록으로 읽힘 · `seatId` 오름차순 · 중복 없음 · 같은 ObjectMapper로 다시 쓴 바이트가 본문과 같음).
+     * 통과한 값은 기억하고 같은 값의 다음 적중부터는 ②를 하지 않는다 — 이 인스턴스가 적재한 값은 적재할 때 기억한다(자기가 만든 값). 그래서 적중 경로에 더해지는
+     * 비용은 기억 조회 하나다(이 캐시의 목적이 요청당 CPU) — 다른 인스턴스가 적재한 값은 처음 한 번 읽어 본다.
+     * ③ ①②를 통과한 값만 형태를 설정과 비교한다 — 형태 칸이 설정과 달라도 깨진 값은 미스가 아니라 get 실패다.
+     * ponytail: '같은 값'의 식별은 (회차 · 세대 · 시각 · 형태 · 길이 · CRC32)다 — 검사를 통과해 기억된 값과 이 여섯이 모두 같은 다른 바이트는 다시 보지 않고
+     * 적중으로 나간다(CRC32 충돌 — 우연한 손상 기준 약 1/2^32). 내용 검사도 '응답 JSON의 모양'까지만 본다 — 같은 회차의 옛 맵처럼 모양이 온전한 다른 맵은
+     * 막지 않는다(회차 칸은 다른 회차 키에 쓴 값을 막는다). 고의 변조는 막지 않는다(명세 M9 — Redis 접근 권한이 신뢰 경계). 업그레이드 경로 = 적재 시 서명(HMAC 등)을 값에 싣고 꺼낼 때 확인.
+     * 앱 메모리 캐시는 이 인스턴스가 만든 값이라 이 검사를 하지 않는다.
+     */
+    private val bytesInRedis = RedisForm(
+        REDIS_BYTES_KEY_PREFIX,
+        ::toBody,
+        { scheduleId, v ->
+            val b = v.value
+            val head = "$scheduleId ${v.epoch} ${v.readAt} ${if (b.gzipped) GZIP else IDENTITY} ${b.bytes.size}"
+            val crc = valueCrc(head, b.bytes)
+            remember(VerifiedValue(scheduleId, v.epoch, v.readAt, b.gzipped, b.bytes.size, crc))
+            val text = if (b.gzipped) Base64.getEncoder().encodeToString(b.bytes) else String(b.bytes, Charsets.UTF_8)
+            "$head ${crc.toString(16)} $text"
+        },
+        { scheduleId, raw ->
+            val parts = raw.split(' ', limit = 7)
+            require(parts.size == 7) { "좌석 맵 bytes 값 형식이 아니다" }
+            require(parts[0].toLong() == scheduleId) { "좌석 맵 bytes 값의 회차(${parts[0]})가 키의 회차($scheduleId)와 다르다" }
+            val epoch = parts[1].toLong()
+            val readAt = Instant.parse(parts[2])
+            val gzipped = when (parts[3]) {
+                GZIP -> true
+                IDENTITY -> false
+                else -> throw IllegalArgumentException("좌석 맵 bytes 값의 형태를 모른다: ${parts[3]}")
+            }
+            val size = parts[4].toInt()
+            require(size in 0..GUNZIP_LIMIT) { "좌석 맵 bytes 값의 본문 길이($size)가 본문 크기 상한($GUNZIP_LIMIT)을 벗어난다" }
+            // 바이트로 바꾸기 전에 글자 수로 거른다 — base64는 길이가 정해져 있고(4 × ⌈n/3⌉) · UTF-8은 글자 하나가 1바이트 이상이다
+            val text = parts[6]
+            require(if (gzipped) text.length.toLong() == 4L * ((size + 2) / 3) else text.length <= size) { "좌석 맵 bytes 값의 본문 글자 수가 길이 칸($size)과 맞지 않는다" }
+            val bytes = if (gzipped) Base64.getDecoder().decode(text) else text.toByteArray(Charsets.UTF_8)
+            val crc = valueCrc(parts.subList(0, 5).joinToString(" "), bytes)
+            require(bytes.size == size && crc == parts[5].toLong(16)) { "좌석 맵 bytes 값이 손상됐다(길이 · 무결성 불일치)" }
+            val seen = VerifiedValue(scheduleId, epoch, readAt, gzipped, bytes.size, crc)
+            if (seen !in verified) {
+                SeatMapTestHooks.beforeContentCheck?.invoke(scheduleId)
+                requireSeatMapJson(if (gzipped) gunzipWhole(bytes) else bytes)
+                remember(seen)
+            }
+            // 여기까지 통과 = 온전한 값. 담은 형태가 설정과 다르면 미스(손상 아님)
+            if (gzipped != gzipBodies) return@RedisForm null
+            RedisValue(readAt, epoch, SeatMapBody(bytes, gzipped))
+        },
+    )
+
+    /** 내용 검사를 통과한 Redis bytes 값의 식별(형태 공통 — [verified]) · [crc]는 머리 칸과 본문을 덮는 무결성([valueCrc]) */
+    private data class VerifiedValue(val scheduleId: Long, val epoch: Long, val readAt: Instant, val gzipped: Boolean, val size: Int, val crc: Long)
+
+    /**
+     * 내용 검사를 통과한 값의 기억 — 조회는 잠금 없이([verified]) · 넣기와 버리기는 [verifiedOrder]를 잡고 한다(값을 처음 볼 때와 적재할 때만 — 적중 경로가 아니다).
+     * ponytail: 최근 [VERIFIED_VALUES_LIMIT]개까지 — 넘으면 가장 먼저 넣은 것부터 버린다(넣은 순서 · 적중이 순서를 바꾸지 않는다). 회차마다 값이 바뀌어도
+     * (redis 모드에서 TTL마다 · 다른 인스턴스의 적재마다) 이 크기를 넘지 않는다. 1024 = 한 인스턴스가 TTL 안에 함께 보는 회차 수(측정은 회차 몇 개)보다 넉넉하고
+     * 칸 하나 약 200B라 약 200KB다. 버려진 값은 다음에 볼 때 다시 검사할 뿐이라 정확성에 영향이 없다(비용 = 1만 석 맵 기준 한 번에 약 30ms — 로컬 측정).
+     * 회차가 상한보다 많은 셀에서는 처음 보는 값처럼 다시 검사가 잦아진다 — 업그레이드 경로 = 상한을 설정 옵션으로 · 회차마다 마지막 하나만 두는 표와 함께.
+     * 전체 비움(loadtest 초기화)이 지운다.
+     */
+    private val verified: MutableSet<VerifiedValue> = ConcurrentHashMap.newKeySet()
+    private val verifiedOrder = java.util.ArrayDeque<VerifiedValue>()
+
+    private fun remember(v: VerifiedValue) = synchronized(verifiedOrder) {
+        if (!verified.add(v)) return@synchronized
+        verifiedOrder.addLast(v)
+        if (verifiedOrder.size > VERIFIED_VALUES_LIMIT) verified.remove(verifiedOrder.removeFirst())
+    }
+
+    private fun forgetVerified() = synchronized(verifiedOrder) {
+        verified.clear()
+        verifiedOrder.clear()
+    }
+
+    /**
+     * 본문이 objects 응답과 같은 JSON인가 — 좌석 목록으로 읽힌다(JSON이 아님 · 필드가 빠짐 · 이름이 다름 = 실패) · `seatId`가 오름차순이고 중복이 없다 ·
+     * 읽은 목록을 [toBody]와 같은 ObjectMapper 빈으로 다시 쓴 바이트가 본문과 바이트 단위로 같다(공백 · 더 붙은 필드 · 뒤에 남는 바이트 · 값 표기 차이 = 실패).
+     */
+    private fun requireSeatMapJson(json: ByteArray) {
+        val seats = mapper.readValue<List<SeatMapSeat>>(json)
+        var previous = Long.MIN_VALUE
+        for ((i, seat) in seats.withIndex()) {
+            requireNotNull(seat as SeatMapSeat?) { "좌석 맵 bytes 값의 본문에 빈 칸이 있다" }
+            require(i == 0 || seat.seatId > previous) { "좌석 맵 bytes 값의 본문이 seatId 오름차순 · 중복 없음이 아니다" }
+            previous = seat.seatId
+        }
+        require(mapper.writeValueAsBytes(seats).contentEquals(json)) { "좌석 맵 bytes 값의 본문이 응답 직렬화와 다르다" }
+    }
+
+    /** 응답 바이트를 만든다 — 컨트롤러가 objects로 답할 때와 같은 ObjectMapper 빈 · gzip은 기본 수준(Deflater 기본) · 설정한 형태 하나만 남긴다 */
+    private fun toBody(seats: List<SeatMapSeat>): SeatMapBody {
+        val json = mapper.writeValueAsBytes(seats)
+        if (!gzipBodies) return SeatMapBody(json, false)
+        val gzip = ByteArrayOutputStream(json.size / 8 + 64).also { out -> GZIPOutputStream(out).use { it.write(json) } }.toByteArray()
+        return SeatMapBody(gzip, true)
     }
 
     private fun redisFailure(op: String, scheduleId: Long, e: Exception) {
@@ -154,11 +332,11 @@ class SeatMapView(
         log.warn("좌석 맵 Redis {} 실패 — DB로 응답한다(회차 {}): {}", op, scheduleId, e.toString())
     }
 
-    private fun respond(seats: List<SeatMapSeat>, readAt: Instant, source: io.micrometer.core.instrument.Counter): List<SeatMapSeat> {
+    private fun <T> respond(value: T, readAt: Instant, source: io.micrometer.core.instrument.Counter): T {
         source.increment()
         val shown = Duration.between(readAt, clock.instant())
         age.record(if (shown.isNegative) Duration.ZERO else shown)
-        return seats
+        return value
     }
 
     private fun SeatMapEntry.toSeat() = SeatMapSeat(seatId, section, rowNo, seatNo, status == SeatStatus.AVAILABLE)
@@ -169,8 +347,69 @@ class SeatMapView(
         const val AGE_METRIC = "seat.seatmap.age"
         const val REDIS_FAILURES_METRIC = "seat.seatmap.redis.failures"
         const val REDIS_KEY_PREFIX = "seatmap:"
+        /** bytes 형태의 맵 키 접두사(값 형식은 bytesInRedis) */
+        const val REDIS_BYTES_KEY_PREFIX = "seatmap-bytes:"
+        private const val GZIP = "gzip"
+        private const val IDENTITY = "identity"
+        /** gzip 머리(덧붙인 칸 없음) · 꼬리(CRC32 + ISIZE) 바이트 수 — RFC 1952 */
+        private const val GZIP_HEADER = 10
+        private const val GZIP_TRAILER = 8
         /** 초기화 세대(정수 · 없으면 0) — 초기화가 INCR한다. 맵 키 접두사와 겹치지 않는 이름 */
         const val REDIS_EPOCH_KEY = "seatmap-epoch"
+        /** Redis bytes 값의 내용 검사 기억 상한(최근 넣은 순서 — [verified]) */
+        internal const val VERIFIED_VALUES_LIMIT = 1024
+        /**
+         * Redis bytes 값의 본문 크기 상한 — 형태와 무관하다: 값의 길이 칸(identity면 담긴 JSON 바이트 수 · gzip이면 담긴 gzip 바이트 수 — 바이트로 바꾸기 전에 본다)과
+         * gzip을 풀어 낸 크기([gunzipWhole]) 모두 이 이하여야 한다.
+         * ponytail: 16 MiB = 1만 석 맵 JSON(약 700KB)의 약 23배 — 이 앱이 적재하는 맵은 이보다 훨씬 작고, 넘는 값은 쓰는 쪽 결함이나 손상으로 본다(명세 M9 '비정상으로 큰 값').
+         * 값을 처음 볼 때 한 번 풀고(내용 검사) 푼 바이트를 들고 있으므로 이 크기가 검사 한 번의 힙 상한이다. 회차가 이보다 큰 맵을 내야 하면 설정 옵션으로 올린다.
+         */
+        internal const val GUNZIP_LIMIT = 16 * 1024 * 1024
+
+        private fun crc32(b: ByteArray): Long = CRC32().apply { update(b) }.value
+
+        /** Redis bytes 값의 무결성 — CRC32(머리 다섯 칸 [head] + 공백 하나(UTF-8) 다음에 담은 본문 [body]) */
+        private fun valueCrc(head: String, body: ByteArray): Long =
+            CRC32().apply { update("$head ".toByteArray(Charsets.UTF_8)); update(body) }.value
+
+        /**
+         * gzip 본문을 끝까지 푼다(RFC 1952 한 덩이) — 머리 10바이트(GZIPOutputStream이 쓰는 그대로: ID1 `1f` · ID2 `8b` · CM `08` deflate · FLG `00` 덧붙인 칸 없음) ·
+         * 그 뒤 deflate가 꼬리 8바이트 바로 앞에서 끝까지 풀림 · 꼬리 CRC32 · ISIZE(푼 길이 mod 2^32)가 푼 결과와 같음 · 꼬리 뒤에 남는 바이트 없음(덩이 이어 붙이기 · 쓰레기 없음).
+         * 하나라도 아니면 던진다. 이 앱이 적재하는 값은 모두 GZIPOutputStream이 쓴 한 덩이라 FLG가 0이 아닌 gzip은 이 앱의 값이 아니다(손상으로 본다).
+         * 풀어 낸 크기는 [limit]까지다 — 꼬리 ISIZE가 [limit]보다 크면 풀지 않고 던지고, ISIZE가 작게 적혀 있어도 실제로 푼 바이트가 [limit]를 넘는 순간 더 풀지 않고 던진다
+         * (ISIZE는 값 안의 칸이라 믿지 않는다 — 힙이 바닥나기 전에 끊는다).
+         */
+        internal fun gunzipWhole(b: ByteArray, limit: Int = GUNZIP_LIMIT): ByteArray {
+            require(b.size >= GZIP_HEADER + GZIP_TRAILER && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte() && b[2] == 0x08.toByte() && b[3] == 0.toByte()) {
+                "좌석 맵 bytes 값의 gzip 머리가 아니다"
+            }
+            val trailer = ByteBuffer.wrap(b, b.size - GZIP_TRAILER, GZIP_TRAILER).order(ByteOrder.LITTLE_ENDIAN)
+            val crc = trailer.int.toUInt().toLong()
+            val isize = trailer.int.toUInt().toLong()
+            require(isize <= limit) { "좌석 맵 bytes 값의 gzip ISIZE($isize)가 풀어 낸 크기 상한($limit)을 넘는다" }
+            val inflater = Inflater(true)
+            try {
+                inflater.setInput(b, GZIP_HEADER, b.size - GZIP_HEADER - GZIP_TRAILER)
+                val out = ByteArrayOutputStream(minOf(b.size.toLong() * 8, limit.toLong()).toInt())
+                val buf = ByteArray(64 * 1024)
+                while (!inflater.finished()) {
+                    val n = inflater.inflate(buf)
+                    require(n != 0 || !(inflater.needsInput() || inflater.needsDictionary())) { "좌석 맵 bytes 값의 gzip이 꼬리 앞에서 끝나지 않는다(잘림 등)" }
+                    require(out.size().toLong() + n <= limit) { "좌석 맵 bytes 값의 gzip을 풀어 낸 크기가 상한($limit)을 넘는다" }
+                    out.write(buf, 0, n)
+                }
+                require(inflater.remaining == 0) { "좌석 맵 bytes 값의 gzip이 꼬리보다 앞에서 끝났다(남는 바이트)" }
+                val json = out.toByteArray()
+                require(crc == crc32(json) && isize == (json.size.toLong() and 0xffffffffL)) {
+                    "좌석 맵 bytes 값의 gzip 꼬리(CRC32 · ISIZE)가 푼 결과와 다르다"
+                }
+                return json
+            } catch (e: DataFormatException) {
+                throw IllegalArgumentException("좌석 맵 bytes 값의 deflate가 깨졌다", e)
+            } finally {
+                inflater.end()
+            }
+        }
         /** Redis 자체 만료 = TTL + 여유(청소용) — 낡음 판정은 앱 Clock이 한다(앱 시계와 Redis 시계가 어긋나도 TTL 지난 맵을 내지 않게) */
         private val REDIS_EXPIRY_SLACK: Duration = Duration.ofSeconds(60)
     }

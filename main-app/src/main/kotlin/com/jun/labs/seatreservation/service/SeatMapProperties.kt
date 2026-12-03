@@ -14,6 +14,10 @@ data class SeatMapProperties(
     val ttl: Duration = Duration.ofSeconds(1),
     /** redis 모드의 좌석 맵 전용 Redis 명령 · 연결 제한 시간 — 넘으면 실패로 세고 DB로 답한다(S6). 공용 `spring.data.redis.timeout`과 별개 */
     val redisTimeout: Duration = Duration.ofMillis(200),
+    /** ttl · redis · event 캐시가 담는 것(ADR-019 2단계 Q/A 13). none에는 담을 캐시가 없어 효과가 없다 */
+    val cacheForm: SeatMapCacheForm = SeatMapCacheForm.OBJECTS,
+    /** bytes일 때 앱 메모리 · Redis에 담는 형태 하나(재합의 2 Q/A 15) — 요청이 다른 형태를 바라면 응답 때 바꾼다 */
+    val bytesEncoding: SeatMapBytesEncoding = SeatMapBytesEncoding.GZIP,
     val push: Push = Push(),
 ) {
     data class Push(
@@ -35,4 +39,18 @@ enum class SeatMapMode {
 
     /** 지표 태그 값 */
     val tag: String get() = name.lowercase()
+}
+
+enum class SeatMapCacheForm {
+    /** 좌석 목록을 담고 응답마다 JSON으로 직렬화한다(응답 압축은 서버 설정대로) */
+    OBJECTS,
+    /** 맵을 DB에서 읽은 그 순간 만든 응답 바이트([SeatMapBytesEncoding] 형태 하나)를 담고 그대로 낸다 */
+    BYTES,
+}
+
+enum class SeatMapBytesEncoding {
+    /** gzip 바이트를 담는다 — gzip을 받는 요청엔 그대로(Content-Encoding: gzip) · 받지 않는 요청엔 풀어서 */
+    GZIP,
+    /** JSON 바이트를 담는다 — 압축은 서버 응답 압축 설정을 따른다(켜져 있으면 Tomcat이 · 꺼져 있으면 JSON 그대로) */
+    IDENTITY,
 }
