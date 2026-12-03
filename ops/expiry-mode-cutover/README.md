@@ -41,7 +41,7 @@
    - **`current`로 띄울 때는 `seat.compensation.mode=none`도 함께 지정한다**(ADR-017 결정 2026-11-18 — 보상 기본값 `refund`는 결제 시작이 있는 확정 모드와 PG 주소(`seat.payment.pg.base-url`)가 있어야 기동한다 · 없으면 기동 검사가 마이그레이션 앞에서 거부한다).
    - **`current`로 띄울 때는 `seat.hold-group.enabled=false`도 함께 지정한다**(ADR-018 결정 2026-11-21 — 묶음 홀드 기본값 켬은 확정 모드 `conditional-extend`에서만 기동한다 · 자동으로 꺼지지 않는다).
    - **B · C · D로 바꿀 때는 `seat.seat-map.mode=none`도 함께 지정한다**(ADR-019 기본값 교체 2026-12-03 — 좌석 맵 조회 기본값 `event`는 A sweep에서만 기동한다 · 자동 후퇴 없음 · 키가 없으면 기동 검사가 마이그레이션 앞에서 거부한다). `ttl` · `redis`도 B · C · D에서 뜬다.
-   - A로 되돌릴 때는 위에서 더한 키(`seat.confirm.mode` · `seat.compensation.mode` · `seat.hold-group.enabled` · `seat.seat-map.mode`)를 빼면 각 기본값(`conditional-extend` · `refund` · 묶음 켬 · `event`)으로 뜬다. `refund`는 PG 주소가 있어야 뜨므로, PG 없이 운영하던 앱은 `seat.compensation.mode=none`을 남긴다.
+   - A로 되돌릴 때는 위에서 더한 키(`seat.confirm.mode` · `seat.compensation.mode` · `seat.hold-group.enabled` · `seat.seat-map.mode`)를 빼면 각 기본값(`conditional-extend` · `refund` · 묶음 켬 · `event`)으로 뜬다. `refund`는 PG 주소가 있어야 뜨므로, PG 없이 운영하던 앱은 `seat.compensation.mode=none`을 남긴다. 앱을 여러 대로 운영하면 `seat.seat-map.mode=none`(또는 `redis`)을 남긴다 — `event` 캐시는 앱 메모리에 있어 다른 앱의 쓰기를 반영하지 못한다(ADR-019 설계-4).
 
 `01-cleanup.sql`은 정지 상태에서 다시 돌려도 된다 — T1은 그 사이 새로 만료된 홀드만 지우고 지운 만큼 내리며, T2는 같은 결과를 다시 쓴다.
 

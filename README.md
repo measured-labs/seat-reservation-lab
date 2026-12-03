@@ -168,7 +168,7 @@ Gradle 다중 프로젝트다. 루트에는 settings, 플러그인 버전, Gradl
 
 ## 초기 구상 (아직 구현 전인 부분 포함)
 
-실험을 시작할 때 그린 전체 구조다. 대기열(Queue Server)은 아직 구현하지 않았고 ADR-021(오픈 순간 요청 폭주)에서 다룬다. 좌석 맵 캐시는 ADR-019(좌석 맵 조회)에서 비교할 후보로 구현해 설정 옵션 `seat.seat-map.mode`(`none`, `ttl`, `redis`, `event`)로 고른다. 측정 결과 앱 한 대 조건에서 변경 시 갱신(`event`) + 바이트 캐시 + gzip 응답 압축으로 정했고, 이것이 기본값이다(2026-12-03). 기본값은 앱 한 대를 전제로 한다. `event` 캐시는 앱 메모리에 있어 그 앱의 쓰기만 반영하므로, 앱을 여러 대로 띄우면 `seat.seat-map.mode=none`(캐시 없음)이나 `redis`를 명시한다. 만료 방식을 sweep이 아닌 것(`lazy` · `lazy-sweep` · `derived`)으로 띄울 때도 `event`가 뜨지 않으므로 `seat.seat-map.mode=none`을 함께 준다. 응답 압축은 좌석 맵에만 걸린다. 바이트 캐시가 gzip 바이트를 담아 두었다가 그대로 내고, 서버 전체 응답 압축(`server.compression`)은 켜지 않아 다른 API 응답은 그대로다.
+실험을 시작할 때 그린 전체 구조다. 대기열(Queue Server)은 아직 구현하지 않았고 ADR-021(오픈 순간 요청 폭주)에서 다룬다. 좌석 맵 캐시는 ADR-019(좌석 맵 조회)에서 비교할 후보로 구현해 설정 옵션 `seat.seat-map.mode`(`none`, `ttl`, `redis`, `event`)로 고른다. 측정 결과 앱 한 대 조건에서 변경 시 갱신(`event`) + 바이트 캐시 + gzip 응답 압축으로 정했고, 변경 시 갱신과 바이트 캐시(담는 형태 gzip)가 기본값이다(2026-12-03). 기본값은 앱 한 대를 전제로 한다. `event` 캐시는 앱 메모리에 있어 그 앱의 쓰기만 반영하므로, 앱을 여러 대로 띄우면 `seat.seat-map.mode=none`(캐시 없음)이나 `redis`를 명시한다. 만료 방식을 sweep이 아닌 것(`lazy` · `lazy-sweep` · `derived`)으로 띄울 때도 `event`가 뜨지 않으므로 `seat.seat-map.mode=none`을 함께 준다. gzip 응답 압축은 좌석 맵에만 걸린다. 바이트 캐시가 gzip 바이트를 담아 두었다가 gzip을 받는 요청에 그대로 낸다. ADR-019 결정 절의 후속 목록에는 서버 전체 응답 압축(`server.compression.enabled`)도 있었지만, 좌석 맵은 이미 gzip으로 나가므로 켜지 않기로 했다. 그래서 다른 API 응답은 그대로다.
 
 ```
 Client
