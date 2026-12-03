@@ -40,7 +40,7 @@ seat-reservation-lab `main-app`에서 좌석 맵 조회의 기본값이 캐시 �
 ## 3. 기준소스 (필수)
 
 - ADR-019 §결정 · 설계-3(event는 sweep 전용) · 설계-4(앱 안 무효화) — `docs/adr/ADR-019-seat-map-query.md`(PR #21로 병합 — 닫힘, 읽기만).
-- 계약: 1단계 `docs/plans/2026-11-22/adr-019-seat-map-query/test-contract.md` · 2단계 `docs/plans/2026-11-22/adr-019-seat-map-query/test-contract-bytes.md`.
+- 계약: 1단계 `docs/plans/2026-11-22/adr-019-seat-map-query/test-contract.md` · 2단계 `docs/plans/2026-11-22/adr-019-measurement/test-contract-bytes.md`(경로 정정 2026-12-03 — blind 워커 보고).
 - 선례: ADR-018 기본값 교체 `docs/plans/2026-11-21/adr-018-default-switch/`(테스트 프로필 끔 · 첫 거부 안내 · 다른 검사 메시지 함께 안내) · ADR-017 · 016 DefaultModeContractTest.
 - 코드: `SeatMapProperties.kt` · `SeatMapStartupCheck.kt` · `HoldStrategyStartupCheck.kt`(관문 · 거부 메시지) · `application.yml` · `application-test.yml` · `config/application.properties`(키를 더하지 않는다 — Adr012 전제).
 
