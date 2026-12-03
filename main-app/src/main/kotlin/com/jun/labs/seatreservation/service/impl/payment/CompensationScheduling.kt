@@ -2,12 +2,13 @@ package com.jun.labs.seatreservation.service.impl.payment
 
 import com.jun.labs.seatreservation.service.CompensationMode
 import com.jun.labs.seatreservation.service.CompensationProperties
-import com.jun.labs.seatreservation.service.ExpiryMode
 import com.jun.labs.seatreservation.service.SeatHoldProperties
 import com.jun.labs.seatreservation.service.UserLimitStrategyType
 import com.jun.labs.seatreservation.service.ConfirmMode
+import com.jun.labs.seatreservation.service.HoldGroupProperties
 import com.jun.labs.seatreservation.service.PaymentProperties
 import com.jun.labs.seatreservation.service.SeatConfirmProperties
+import com.jun.labs.seatreservation.service.SeatMapProperties
 import com.jun.labs.seatreservation.service.impl.holdgroup.HoldGroupStartupCheck
 import com.jun.labs.seatreservation.service.impl.seatmap.SeatMapStartupCheck
 import io.micrometer.core.instrument.Gauge
@@ -39,6 +40,8 @@ class CompensationScheduling(
     private val payment: PaymentProperties,
     private val confirm: SeatConfirmProperties,
     private val hold: SeatHoldProperties,
+    private val seatMap: SeatMapProperties,
+    private val holdGroup: HoldGroupProperties,
     private val worker: CompensationWorker,
     private val sweep: CompensationSweep,
     private val jdbc: JdbcTemplate,
@@ -52,7 +55,7 @@ class CompensationScheduling(
     }
 
     @PostConstruct
-    fun check() = checkConfig(props, payment, confirm, hold)
+    fun check() = checkConfig(props, payment, confirm, hold, seatMap, holdGroup)
 
     @EventListener(ApplicationReadyEvent::class)
     fun start() {
@@ -81,18 +84,28 @@ class CompensationScheduling(
         private val log = LoggerFactory.getLogger(CompensationScheduling::class.java)
         const val OLDEST_PENDING_METRIC = "seat.compensation.oldest_pending_seconds"
 
-        fun checkConfig(props: CompensationProperties, payment: PaymentProperties, confirm: SeatConfirmProperties, hold: SeatHoldProperties) {
+        /** [seatMap] · [holdGroup]은 거부 안내에만 쓴다(판정은 보상 · PG · 확정 · 홀드 설정만 본다) */
+        fun checkConfig(
+            props: CompensationProperties,
+            payment: PaymentProperties,
+            confirm: SeatConfirmProperties,
+            hold: SeatHoldProperties,
+            seatMap: SeatMapProperties,
+            holdGroup: HoldGroupProperties,
+        ) {
             val w = props.worker
             check(w.batch > 0 && w.maxAttempts > 0 && !w.lease.isNegative && !w.lease.isZero && w.interval > java.time.Duration.ZERO && !w.backoffInitial.isNegative && w.backoffMax > java.time.Duration.ZERO && w.backoffMax >= w.backoffInitial) {
                 "seat.compensation.worker 값 범위: batch > 0 · max-attempts > 0 · lease > 0 · interval > 0 · 0 ≤ backoff-initial ≤ backoff-max · backoff-max > 0 (ADR-017 설계-4.4)"
             }
             check(props.sweep.batch > 0 && props.sweep.interval > java.time.Duration.ZERO) { "seat.compensation.sweep 값 범위: batch > 0 · interval > 0 (ADR-017 설계-4.5)" }
             if (!props.mode.createsTasks) return
-            // Flyway가 꺼진 구성은 @PostConstruct 검사 순서를 정하지 않는다 — sweep 아닌 만료 방식이면 이 거부가 좌석 맵 검사보다 먼저 나올 수 있어 그 안내도 함께(ADR-019 기본 event · 명세 E4)
-            val seatMapHint = if (hold.expiryMode != ExpiryMode.SWEEP) SeatMapStartupCheck.NONE_HINT else ""
+            // Flyway가 꺼진 구성은 @PostConstruct 검사 순서를 정하지 않는다 — sweep 아닌 만료 방식이면 이 거부가 좌석 맵 검사보다 먼저 나올 수 있어
+            // 공통 안내(좌석 맵 · 확정 current · 묶음 끔 · lazy 정리 — 이미 안내한 키는 뺀다)도 함께(ADR-019 기본 event · 명세 E4)
+            fun expiryHint(vararg except: String) = SeatMapStartupCheck.expiryHint(seatMap, hold, confirm, props, holdGroup, except = except.toSet())
             check(payment.pgEnabled) {
                 "seat.compensation.mode=${props.mode.name.lowercase().replace('_', '-')}는 seat.payment.pg.base-url이 있어야 한다(보상은 PG를 부른다 · ADR-017 설계-5) — " +
-                    "PG 없이 띄우려면 seat.compensation.mode=none을 명시하라(기본 refund · 자동 후퇴 없음 — ADR-017 §결정)$seatMapHint"
+                    "PG 없이 띄우려면 seat.compensation.mode=none을 명시하라(기본 refund · 자동 후퇴 없음 — ADR-017 §결정)" +
+                    expiryHint(SeatMapStartupCheck.COMPENSATION_MODE_KEY)
             }
             // 워커는 리스 안에 못 끝낼 작업을 부르지 않는다 — 작업 하나의 PG 시간 상한보다 리스가 짧으면 아무것도 처리하지 못한다
             val pgBudget = payment.pg.connectTimeout.plus(payment.pg.readTimeout).multipliedBy(2)
@@ -101,7 +114,8 @@ class CompensationScheduling(
             }
             check(confirm.mode.paymentStartEnabled) {
                 "seat.compensation.mode=${props.mode.name.lowercase().replace('_', '-')}는 결제 시작이 있는 확정 모드(conditional · conditional-extend)여야 한다 — 지금 ${confirm.mode} " +
-                    "(intent는 payment-start가 만든다 · ADR-017 설계-4.2) — current 등 다른 확정 모드로 띄우려면 seat.compensation.mode=none도 함께 명시하라(기본 refund — ADR-017 §결정)${HoldGroupStartupCheck.CURRENT_HINT}$seatMapHint"
+                    "(intent는 payment-start가 만든다 · ADR-017 설계-4.2) — current 등 다른 확정 모드로 띄우려면 seat.compensation.mode=none도 함께 명시하라(기본 refund — ADR-017 §결정)${HoldGroupStartupCheck.CURRENT_HINT}" +
+                    expiryHint(SeatMapStartupCheck.COMPENSATION_MODE_KEY, HoldGroupStartupCheck.ENABLED_KEY)
             }
             // S는 카운터를 앱 문장으로 맞춘다(홀드 → 대체 예약 옮김 · 없으면 upsert) — 카운터를 그렇게 다루는 매수 방식만(설계-5 · N17-9)
             // S는 판매 마감이면 대체하지 않는다(N17-9) — 마감 판정(회차 FOR SHARE)을 끈 구성에서는 그 판정을 할 수 없다

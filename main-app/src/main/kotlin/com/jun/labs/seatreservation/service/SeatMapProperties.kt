@@ -7,7 +7,8 @@ import java.time.Duration
  * ADR-019 좌석 맵 조회 방식(`seat.seat-map.*` — 설계-2). 기본 event + bytes(담는 형태 gzip — ADR-019 §결정 · 기본값 교체 2026-12-03):
  * 앱 메모리에 응답 바이트를 담고, 맵을 바꾸는 쓰기의 커밋 뒤 그 회차를 무효화한다. 앱 한 대 전제(설계-4 — 다른 대의 쓰기는 무효화하지 못한다).
  * event · 푸시는 sweep 만료 방식에서만 뜬다(기동 검사 [com.jun.labs.seatreservation.service.impl.seatmap.SeatMapStartupCheck] — 설계-3 마지막 문단 · 자동으로 none이 되지 않고 거부).
- * 되돌림 · 앱 여러 대 · sweep 아닌 만료 방식: `seat.seat-map.mode=none`(또는 ttl · redis).
+ * 되돌림: `seat.seat-map.mode=none`. sweep 아닌 만료 방식: `seat.seat-map.mode=none`(또는 ttl · redis).
+ * 앱 여러 대: `seat.seat-map.mode=none`(또는 redis — 대 사이에 맵 하나를 같이 본다). ttl은 앱 메모리 캐시라 대마다 따로 낡는다(다른 대의 쓰기를 TTL 동안 못 본다).
  */
 @ConfigurationProperties("seat.seat-map")
 data class SeatMapProperties(

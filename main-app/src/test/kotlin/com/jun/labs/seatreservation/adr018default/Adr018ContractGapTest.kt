@@ -18,7 +18,9 @@ import kotlin.test.assertTrue
  * ADR-018 기본값 교체 — 재합의 6(명세 D7 · D8)의 계약 결함 재현 · 수정 검증.
  * ⑥ Flyway를 끈 구성 + 키 없음 + current + 기본 refund — 첫 거부에 묶음 끄기 안내(D7). 이 경로는 @PostConstruct 검사 순서를 정하지 않는다 —
  *   묶음 검사 · 보상 검사 어느 쪽이 먼저 거부해도 메시지에 끄기 안내가 있어야 한다(보상 메시지의 CURRENT_HINT).
- * ⑦ 키 없음 + 기본 conditional-extend + expiry-mode lazy — ADR-015 규칙 1 거부가 current를 안내할 때 묶음 끄기도 함께(D7).
+ * ⑦ 키 없음 + 기본 conditional-extend + expiry-mode lazy — 첫 거부가 current를 안내할 때 묶음 끄기도 함께(D7).
+ *   좌석 맵 기본 event(ADR-019 기본값 교체 2026-12-03) 뒤로 키 없는 lazy의 첫 거부는 관문 맨 앞 좌석 맵 검사다 — 그 메시지가 current · 묶음 끄기를 함께 안내한다.
+ *   ADR-015 규칙 1 메시지 자체(current · 묶음 끄기)는 좌석 맵을 none으로 명시한 기동으로 SeatMapDefaultStartupHintTest ⑤가 본다.
  * ⑧ seat.hold-group.enabled=on — 바인딩 참이면 컨트롤러도 등록된다(D8).
  */
 class Adr018ContractGapTest : BootTestBase() {
@@ -45,7 +47,7 @@ class Adr018ContractGapTest : BootTestBase() {
     }
 
     @Test
-    fun `⑦ 키 없음 + 기본 확정 + expiry lazy — ADR-015 거부가 current와 함께 끄기도 안내`() {
+    fun `⑦ 키 없음 + 기본 확정 + expiry lazy — 첫 거부(좌석 맵 검사)가 current와 함께 끄기도 안내`() {
         val err = bootFailure(freshDbUrl(), mapOf(prod, pg, sched, "seat.hold.expiry-mode" to "lazy"))
         assertStartupFailure(err, "기본 확정 + lazy", listOf("seat.confirm.mode=current"))
         assertOneMessageHasAll(err, "seat.confirm.mode=current", "seat.hold-group.enabled=false")
