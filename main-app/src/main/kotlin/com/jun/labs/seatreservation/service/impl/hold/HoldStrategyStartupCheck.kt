@@ -247,7 +247,7 @@ class HoldStrategyStartupCheck(
          * 설정(바인딩된 속성 · 활성 프로필)만으로 판정되는 기동 검사 — DB를 보지 않는다. Flyway 마이그레이션 앞([HoldStrategyMigrationGate])과
          * [run] 첫머리에서 부른다(같은 검사 · 결정적이라 두 번 불러도 결과가 같다).
          * @param environment 프로필·만료 스케줄러 키 확인용 — null이면 프로필 없음·스케줄러 켬으로 본다(직접 생성 테스트)
-         * @param seatMap [compensation] · [holdGroup]과 함께 규칙 1 · lazy 정리 검사 거부 메시지의 공통 안내([SeatMapStartupCheck.expiryHint])에만 쓴다(판정은 보지 않는다) — 직접 호출 테스트는 기본값
+         * @param seatMap [compensation] · [holdGroup]과 함께 규칙 1 · lazy 정리 검사 거부 메시지의 공통 안내([SeatMapStartupCheck.expiryHint])에만 쓴다(판정은 보지 않는다 · reconciler 프로필이면 안내를 붙이지 않는다) — 직접 호출 테스트는 기본값
          */
         fun checkConfig(
             properties: SeatHoldProperties,
@@ -257,14 +257,16 @@ class HoldStrategyStartupCheck(
             compensation: CompensationProperties = CompensationProperties(),
             holdGroup: HoldGroupProperties = HoldGroupProperties(),
         ) {
+            // 공통 안내는 업무 프로필에서만 붙인다 — reconciler 프로필은 좌석 맵 · 묶음 · 보상 검사가 돌지 않고 lazy 정리 규칙도 걸지 않으므로
+            // 그 키들을 안내하면 따를 이유가 없는 키를 시키게 된다(빈 안내)
+            val reconciler = environment?.activeProfiles?.contains(RECONCILER_PROFILE) == true
+            fun expiryHint(except: Set<String>) =
+                if (reconciler) "" else SeatMapStartupCheck.expiryHint(seatMap, properties, confirm, compensation, holdGroup, except = except)
             // ADR-015 확정 손잡이 규칙이 먼저 — 새 모드의 조합 위반은 다른 검사 문구보다 앞서 seat.confirm.* 키로 알린다(T3)
             // 규칙 1 거부 메시지는 확정 current · 묶음 끄기를 이미 안내한다 — 공통 안내에서는 그 둘을 뺀다
             checkConfirmConfig(
                 properties, environment, confirm,
-                SeatMapStartupCheck.expiryHint(
-                    seatMap, properties, confirm, compensation, holdGroup,
-                    except = setOf(SeatMapStartupCheck.CONFIRM_MODE_KEY, HoldGroupStartupCheck.ENABLED_KEY),
-                ),
+                expiryHint(setOf(SeatMapStartupCheck.CONFIRM_MODE_KEY, HoldGroupStartupCheck.ENABLED_KEY)),
             )
             val strategy = properties.strategy
             check(properties.limitStrategy == UserLimitStrategyType.NONE || strategy == HoldStrategyType.PESSIMISTIC_NOWAIT) {
@@ -272,7 +274,7 @@ class HoldStrategyStartupCheck(
             }
             checkExpiryModeConfig(
                 properties, environment,
-                SeatMapStartupCheck.expiryHint(seatMap, properties, confirm, compensation, holdGroup, except = setOf(SeatMapStartupCheck.CLEANUP_MODE_KEY)),
+                expiryHint(setOf(SeatMapStartupCheck.CLEANUP_MODE_KEY)),
             )
             checkCounterDriftConfig(properties, environment)
         }

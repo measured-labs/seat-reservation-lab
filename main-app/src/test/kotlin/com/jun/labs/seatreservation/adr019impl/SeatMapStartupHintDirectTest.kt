@@ -16,6 +16,7 @@ import com.jun.labs.seatreservation.service.impl.holdgroup.HoldGroupStartupCheck
 import com.jun.labs.seatreservation.service.impl.payment.CompensationScheduling
 import com.jun.labs.seatreservation.service.impl.seatmap.SeatMapStartupCheck
 import org.junit.jupiter.api.Test
+import org.springframework.mock.env.MockEnvironment
 import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -31,6 +32,9 @@ import kotlin.test.assertTrue
  * ④ 공통 안내 SeatMapStartupCheck.expiryHint 조건표: sweep이면 빈 문자열 · 아니면 좌석 맵 none 안내(늘)와 지금 설정에서 아직 맞지 않는 키만 · except로 준 키는 뺀다.
  * ⑤ sweep 아닌 만료 방식에서 거부하는 다섯 검사(좌석 맵 · 묶음 두 분기 · 보상 두 메시지 · ADR-015 규칙 1 · lazy 정리) 메시지가 그 설정에서 다시 거부되지 않으려고 줘야 하는 키를 모두 안내한다
  *    (어느 검사가 먼저 거부하든 — Flyway를 끈 기동은 순서를 정하지 않는다. 기동으로 보는 시험은 SeatMapDefaultStartupHintTest ⑥).
+ *    보장 범위: 좌석 전략 · 매수 방식(limit-strategy) · inject-app이 기본값일 때. 그 밖 조합(예: limit-strategy=none · inject-app.enabled=true)은
+ *    ADR-015 규칙 2 · 5 등 다른 규칙이 따로 거부하며 이 안내에 들지 않는다.
+ * ⑥ reconciler 프로필: 좌석 맵 · 묶음 · 보상 검사가 돌지 않고 lazy 정리 규칙도 걸지 않으므로 규칙 1 · lazy 정리 메시지에 공통 안내를 붙이지 않는다(업무 프로필이면 붙인다 — 대조).
  */
 class SeatMapStartupHintDirectTest {
 
@@ -234,5 +238,22 @@ class SeatMapStartupHintDirectTest {
         }
         // 각 검사의 거부를 실제로 봤다(빈 시험이 아니다)
         for (name in listOf("좌석 맵", "묶음", "보상(PG 없음)", "보상(PG 있음)", "규칙 1", "lazy 정리")) assertTrue((seen[name] ?: 0) > 0, "$name 거부를 하나도 보지 못했다: $seen")
+    }
+
+    @Test
+    fun `⑥ reconciler 프로필 — 규칙 1 거부 메시지에 공통 안내가 없다 · 업무 프로필이면 있다`() {
+        val cleanupHint = "seat.hold.counter-drift.cleanup.mode=schedule도 함께"
+        fun rule1(env: MockEnvironment) = reject {
+            // lazy + 정리 none + 기본 확정(conditional-extend) — 규칙 1이 먼저 거부한다
+            HoldStrategyStartupCheck.checkConfig(hold(ExpiryMode.LAZY, CleanupMode.NONE), env)
+        }.also { assertTrue("seat.hold.expiry-mode=sweep(A)에서만 쓴다" in it, "규칙 1 거부여야 한다: $it") }
+
+        val reconciler = rule1(MockEnvironment().apply { setActiveProfiles("reconciler") })
+        assertTrue(none !in reconciler, "reconciler — 좌석 맵 none 안내가 없어야 한다: $reconciler")
+        assertTrue(cleanupHint !in reconciler, "reconciler — 정리 schedule 안내가 없어야 한다: $reconciler")
+
+        val business = rule1(MockEnvironment())
+        assertTrue(none in business, "업무 프로필 — 좌석 맵 none 안내가 있어야 한다: $business")
+        assertTrue(cleanupHint in business, "업무 프로필 — 정리 schedule 안내가 있어야 한다: $business")
     }
 }

@@ -26,6 +26,8 @@ import kotlin.test.assertTrue
  * ⑥ Flyway 끔 · 운영 기본값: 묶음 검사(확정 · 보상 분기) · 보상 검사(PG 주소 없음)가 좌석 맵 검사보다 먼저 거부해도 그 첫 거부의 안내(공통 안내 —
  *    SeatMapStartupCheck.expiryHint)를 모두 따르면 다시 거부되지 않는다. 각 메시지의 안내 조건표는 직접 호출 시험(SeatMapStartupHintDirectTest ④ · ⑤).
  * ⑦ Flyway 켬 · 운영 기본값 + 좌석 맵 none 명시: 규칙 1이 첫 거부여도(PG 주소 유무 상관없이) 그 안내(확정 current · 묶음 끄기 + 공통 안내의 보상 none)를 따르면 뜬다.
+ * 보장 범위(④ · ⑥ · ⑦의 '안내를 모두 따르면 다시 거부되지 않는다'): 좌석 전략 · 매수 방식(limit-strategy) · inject-app이 기본값일 때.
+ * 그 밖 조합(예: limit-strategy=none · inject-app.enabled=true)은 ADR-015 규칙 2 · 5 등 다른 규칙이 따로 거부하며 이 안내에 들지 않는다.
  */
 class SeatMapDefaultStartupHintTest : BootTestBase() {
 

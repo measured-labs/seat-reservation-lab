@@ -18,7 +18,8 @@ import org.springframework.stereotype.Component
  * ADR-019 기동 검사(설계-3 마지막 문단 · 명세 S5). lazy · lazy-sweep · derived 만료 방식은 쓰기 없이 시각만으로 홀드가 풀려 변경 신호로 잡을 수 없다 —
  * event 모드 · 푸시는 sweep에서만 뜬다. 맞지 않으면 자동으로 끄지 않고 거부하며, 거부 메시지에 되돌릴 설정을 적는다(첫 거부에 안내 — ADR-018과 같다).
  * 기본이 event(기본값 교체 2026-12-03)라 sweep 아닌 만료 방식으로 띄우는 기동은 키를 주지 않으면 여기서 거부된다 — sweep 아닌 만료 방식에서 거부하는
- * 기동 검사(이 검사 · 묶음 · 보상 · ADR-015 규칙 1 · lazy 정리) 메시지는 모두 공통 안내 [expiryHint]를 붙인다(어느 검사가 먼저 거부하든 그 안내를 모두 따르면 다시 거부되지 않게).
+ * 기동 검사(이 검사 · 묶음 · 보상 · ADR-015 규칙 1 · lazy 정리) 메시지는 모두 공통 안내 [expiryHint]를 붙인다(어느 검사가 먼저 거부하든 그 안내를 모두 따르면 다시 거부되지 않게 —
+ * 보장 범위는 [expiryHint]: 좌석 전략 · 매수 방식 · inject-app이 기본값일 때).
  * 설정만 보므로 Flyway migrate 앞(HoldStrategyMigrationGate 맨 앞)에서 먼저 돌고, Flyway가 꺼진 구성을 위해 [check]가 한 번 더 한다.
  * reconciler 프로필은 업무 요청을 받지 않으므로 보지 않는다.
  */
@@ -77,11 +78,14 @@ class SeatMapStartupCheck(
          * sweep 아닌 만료 방식으로 띄운 기동을 거부하는 메시지에 붙이는 공통 안내(명세 E4) — 좌석 맵 · 묶음 · 보상 · ADR-015 규칙 1 · lazy 정리 검사가 모두 이것을 쓴다.
          * Flyway를 끈 기동은 @PostConstruct 검사 순서를 정하지 않으므로 어느 검사가 먼저 거부하든 그 안내를 모두 따르면 다시 거부되지 않게,
          * 지금 설정 기준으로 아직 맞지 않는 키만 낸다(판정은 각 검사 그대로 · 좌석 맵 none 안내만은 늘). sweep이면 빈 문자열.
+         * 보장 범위: 좌석 전략 · 매수 방식(limit-strategy) · inject-app이 기본값일 때. 그 밖 조합(예: limit-strategy=none · inject-app.enabled=true)은
+         * ADR-015 규칙 2 · 5 등 다른 규칙이 따로 거부하며 이 안내에 들지 않는다.
          * - 좌석 맵 event · 푸시는 sweep에서만 뜬다(이 검사 — ADR-019 설계-3)
          * - sweep 아닌 만료 방식은 확정 모드 current와만 뜬다(ADR-015 §설계-5 규칙 1) · 묶음은 conditional-extend에서만(HoldGroupStartupCheck 확정 분기)
          * - current는 결제 시작이 없어 보상 작업을 만드는 모드(none 밖)와 뜨지 않는다(CompensationScheduling.checkConfig — createsTasks · paymentStartEnabled)
-         * - lazy는 정리 ①이 켜져 있어야 한다(HoldStrategyStartupCheck lazy 정리 검사 — 이 안내를 붙이는 검사는 reconciler 프로필에서 돌지 않으니 같은 기준)
-         * 뺀 것: ADR-015 규칙 2 · 5 등 다른 확정 모드 규칙 — 지금 기본값(좌석 3b · counter-upsert-precheck · inject-app 끔)이 만족한다.
+         * - lazy는 정리 ①이 켜져 있어야 한다(HoldStrategyStartupCheck lazy 정리 검사 — 업무 프로필 기준. reconciler 프로필은 좌석 맵 · 묶음 · 보상 검사가 돌지 않고
+         *   lazy 정리 규칙도 걸지 않으므로 HoldStrategyStartupCheck.checkConfig가 규칙 1 · lazy 정리 메시지에 이 안내를 붙이지 않는다)
+         * 뺀 것: ADR-015 규칙 2 · 5 등 다른 확정 모드 규칙 — 지금 기본값(좌석 3b · counter-upsert-precheck · inject-app 끔)이 만족한다(위 보장 범위).
          * @param except 부르는 메시지가 이미 안내한 키(위 *_KEY · [HoldGroupStartupCheck.ENABLED_KEY])
          */
         fun expiryHint(
