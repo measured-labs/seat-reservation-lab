@@ -69,7 +69,7 @@ class HoldStrategyMigrationGate {
         fun reaches(version: String) = target == null || target == MigrationVersion.LATEST || (target.version != null && target.isAtLeast(version))
         // ADR-019 S5: 좌석 맵 event · 푸시 + sweep 밖 만료 방식 — 맨 앞(만료 방식을 바꾼 기동이 확정 모드 등 다른 검사에 먼저 걸려 좌석 맵 안내 없이 거부되지 않게).
         // 같은 검사를 SeatMapStartupCheck(@PostConstruct)가 한 번 더 한다(Flyway가 꺼진 구성). reconciler 프로필은 그 빈이 없으니 여기서도 건너뛴다
-        if (RECONCILER_PROFILE !in environment.activeProfiles) SeatMapStartupCheck.checkConfig(seatMap, properties)
+        if (RECONCILER_PROFILE !in environment.activeProfiles) SeatMapStartupCheck.checkConfig(seatMap, properties, confirm)
         // ADR-018 설계-7 · 기본 켬(§결정 2026-11-21): 묶음 설정 검사(확정 · 보상 모드)와 V16 계획 검사(target)를 관문 맨 앞에서 — 키 없이 띄운 기동이
         // 다른 검사(보상 · ADR-015 확정 · V15 계획)에 먼저 걸려 seat.hold-group.enabled=false 안내 없이 거부되지 않게(첫 거부에 끄기 안내 — 보상 none 안내도 그 메시지에 함께).
         // 같은 검사를 HoldGroupStartupCheck(@PostConstruct · run)가 한 번 더 한다(Flyway가 꺼진 구성 — 그 경로는 다른 @PostConstruct 검사와의 순서를 정하지 않는다).
@@ -285,7 +285,8 @@ class HoldStrategyStartupCheck(
             val cleanup = properties.counterDrift.cleanup.mode
             check(f || mode != ExpiryMode.LAZY || cleanup == CleanupMode.SCHEDULE) {
                 "만료 방식 lazy(seat.hold.expiry-mode)는 주기 배치가 없어 마감 회차의 만료 홀드를 정리 ①만 지운다 — 현재 cleanup.mode=$cleanup. " +
-                    "seat.hold.counter-drift.cleanup.mode=schedule로 두거나 seat.hold.expiry-mode=lazy-sweep·derived·sweep으로 띄워라(ADR-014 §설계-3.4 · 코드 리뷰 CR14-1)"
+                    "seat.hold.counter-drift.cleanup.mode=schedule로 두거나 seat.hold.expiry-mode=lazy-sweep·derived·sweep으로 띄워라(ADR-014 §설계-3.4 · 코드 리뷰 CR14-1)" +
+                    SeatMapStartupCheck.NONE_HINT
             }
         }
 

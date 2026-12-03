@@ -89,7 +89,7 @@ abstract class Adr019BytesNoneBase : Adr019BytesBase() {
 }
 
 /*
- * §1 기본 = objects — `seat.seat-map.cache-form`을 주지 않은 ttl 컨텍스트(응답 압축 끔)는 1단계 그대로:
+ * §1 `seat.seat-map.cache-form`을 주지 않은 ttl 컨텍스트(응답 압축 끔)는 1단계 그대로 objects — 'test' 프로필의 objects(코드 · application.yml 기본은 bytes — 기본값 교체 2026-12-03):
  * Accept-Encoding: gzip을 보내도 앱이 gzip 바이트를 내지 않고(압축 끔이라 서블릿 컨테이너도 압축하지 않음) objects 응답과 같은 바이트.
  */
 @SpringBootTest(

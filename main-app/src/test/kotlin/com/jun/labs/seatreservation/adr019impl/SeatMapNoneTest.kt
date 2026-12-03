@@ -3,7 +3,7 @@ package com.jun.labs.seatreservation.adr019impl
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 
-/** none(기본 · S2) — 요청마다 DB · 두 상태 응답 · 회차 없음 404 · 0석 회차 빈 배열 */
+/** none(S2 — 키 없는 컨텍스트는 'test' 프로필의 none · 코드 기본은 event) — 요청마다 DB · 두 상태 응답 · 회차 없음 404 · 0석 회차 빈 배열 */
 class SeatMapNoneTest : SeatMapImplBase() {
 
     @Test

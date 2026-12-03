@@ -6,9 +6,9 @@ import org.springframework.test.web.servlet.get
 import kotlin.test.assertEquals
 
 /*
- * S2 캐시 없음(none — 기본) · S7 푸시 끔(기본) 404.
- * 키를 주지 않는 기본 컨텍스트(IntegrationTest + MockMvc — Adr014SweepDefaultContractTest와 같은 설정)에서 돈다:
- * `seat.seat-map.mode` 기본 none · `seat.seat-map.push.enabled` 기본 false(test-contract §1).
+ * S2 캐시 없음(none) · S7 푸시 끔(기본) 404.
+ * 키를 주지 않는 컨텍스트(IntegrationTest + MockMvc — Adr014SweepDefaultContractTest와 같은 설정)에서 돈다:
+ * `seat.seat-map.mode`는 'test' 프로필의 none(코드 · application.yml 기본은 event — 기본값 교체 2026-12-03) · `seat.seat-map.push.enabled` 기본 false(test-contract §1).
  */
 class Adr019NoneContractTest : Adr019ModeContractBase() {
 

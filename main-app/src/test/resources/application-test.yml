@@ -2,6 +2,7 @@
 # 보상 기본값은 refund(ADR-017 §결정 2026-11-18)이고 refund는 PG 주소가 있어야 기동한다 — PG 없이 띄우는 테스트는 none으로 돈다.
 # bootTestRun(TestSeatReservationApplication — 테스트 클래스패스)도 이 프로필이라 none으로 뜬다 — PG 주소만 주면 refund가 아니다(mode: refund도 함께 줘라).
 # 같은 이유로 bootTestRun은 묶음 홀드도 꺼진 채 뜬다(아래 hold-group) — 새 기본값(켬)을 보려면 seat.hold-group.enabled=true를 함께 줘라.
+# 좌석 맵도 none · objects로 뜬다(아래 seat-map) — 새 기본값을 보려면 seat.seat-map.mode=event · seat.seat-map.cache-form=bytes를 함께 줘라.
 # PG를 쓰는 테스트(adr017)는 seat.compensation.mode · seat.payment.pg.base-url을 직접 준다(이 값보다 우선).
 seat:
   compensation:
@@ -10,3 +11,9 @@ seat:
 # 확정 모드 current · flyway.target 등을 주는 기존 테스트가 지금처럼 돌게 끈다. 묶음을 쓰는 테스트(adr018*)는 seat.hold-group.enabled=true를 직접 준다(이 값보다 우선).
   hold-group:
     enabled: false
+# 좌석 맵 조회 기본값은 event + bytes(ADR-019 §결정 · 기본값 교체 2026-12-03)이고 event는 만료 방식 sweep에서만 기동한다 —
+# 만료 lazy · lazy-sweep · derived를 주는 기존 테스트가 지금처럼 돌게 none으로 둔다. 좌석 맵 모드를 정하는 테스트(adr019*)는 seat.seat-map.*를 직접 준다(이 값보다 우선).
+# 담는 형태도 옛 기본 objects로 둔다 — mode만 주는 1단계 시험(ttl · redis · event)이 지금처럼 objects로 돈다(bytes를 보는 시험은 cache-form=bytes를 직접 준다).
+  seat-map:
+    mode: none
+    cache-form: objects

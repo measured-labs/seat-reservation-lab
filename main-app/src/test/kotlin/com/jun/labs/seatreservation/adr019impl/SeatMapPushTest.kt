@@ -38,7 +38,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * 상태 푸시(S7 · DV-4) — 실제 서버(RANDOM_PORT) · 소켓으로 SSE를 읽는다. 조회 모드는 기본 none(푸시는 모드와 별개 손잡이).
+ * 상태 푸시(S7 · DV-4) — 실제 서버(RANDOM_PORT) · 소켓으로 SSE를 읽는다. 조회 모드는 'test' 프로필의 none(푸시는 모드와 별개 손잡이).
  * 연결 직후 snapshot(GET과 같은 배열) · 그 뒤 change(바뀐 좌석의 보낼 때 상태) · 구독을 먼저 걸어 첫 맵과 그 사이 변경을 놓치지 않는다 · 끊으면 구독 정리.
  */
 @SpringBootTest(
