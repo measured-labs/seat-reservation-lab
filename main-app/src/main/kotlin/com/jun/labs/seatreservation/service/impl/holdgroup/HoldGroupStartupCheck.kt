@@ -3,8 +3,11 @@ package com.jun.labs.seatreservation.service.impl.holdgroup
 import com.jun.labs.seatreservation.service.CompensationMode
 import com.jun.labs.seatreservation.service.CompensationProperties
 import com.jun.labs.seatreservation.service.ConfirmMode
+import com.jun.labs.seatreservation.service.ExpiryMode
 import com.jun.labs.seatreservation.service.HoldGroupProperties
 import com.jun.labs.seatreservation.service.SeatConfirmProperties
+import com.jun.labs.seatreservation.service.SeatHoldProperties
+import com.jun.labs.seatreservation.service.impl.seatmap.SeatMapStartupCheck
 import jakarta.annotation.PostConstruct
 import org.slf4j.LoggerFactory
 import org.springframework.boot.ApplicationArguments
@@ -29,11 +32,12 @@ class HoldGroupStartupCheck(
     private val properties: HoldGroupProperties,
     private val confirm: SeatConfirmProperties,
     private val compensation: CompensationProperties,
+    private val hold: SeatHoldProperties,
     private val jdbc: JdbcTemplate,
 ) : ApplicationRunner {
 
     @PostConstruct
-    fun check() = checkConfig(properties, confirm, compensation)
+    fun check() = checkConfig(properties, confirm, compensation, hold)
 
     override fun run(args: ApplicationArguments) {
         val table = tableExists(jdbc)
@@ -55,17 +59,20 @@ class HoldGroupStartupCheck(
         const val CURRENT_HINT = " · 묶음 홀드는 기본 켬이라 conditional-extend 밖의 확정 모드로 띄울 때는 $ENABLED_KEY=false도 함께 준다(ADR-018)"
         private val COMPENSATION_MODES = setOf(CompensationMode.NONE, CompensationMode.REFUND)
 
-        fun checkConfig(properties: HoldGroupProperties, confirm: SeatConfirmProperties, compensation: CompensationProperties) {
+        fun checkConfig(properties: HoldGroupProperties, confirm: SeatConfirmProperties, compensation: CompensationProperties, hold: SeatHoldProperties) {
             if (!properties.enabled) return
+            // Flyway가 꺼진 구성은 @PostConstruct 검사 순서를 정하지 않는다 — sweep 아닌 만료 방식이면 이 거부가 좌석 맵 검사보다 먼저 나올 수 있어 그 안내도 함께(ADR-019 기본 event · 명세 E4)
+            val seatMapHint = if (hold.expiryMode != ExpiryMode.SWEEP) SeatMapStartupCheck.NONE_HINT else ""
             check(confirm.mode == ConfirmMode.CONDITIONAL_EXTEND) {
                 "$ENABLED_KEY=true는 seat.confirm.mode=conditional-extend에서만 쓴다 — 현재 ${confirm.mode.name.lowercase().replace('_', '-')} " +
                     "(묶음 결제 시작 · 확정은 ④ 연장 + 조건부 확정 위에 선다 · ADR-018 설계-7) · $DISABLE_HINT" +
                     // 관문은 이 검사를 보상 검사보다 먼저 돈다 — 결제 시작이 없는 확정 모드는 보상 refund 등과도 함께 뜨지 않으니(ADR-017 설계-5) 그 안내도 함께 낸다
-                    if (!confirm.mode.paymentStartEnabled && compensation.mode != CompensationMode.NONE) " · 결제 시작이 없는 확정 모드는 seat.compensation.mode=none도 함께 준다" else ""
+                    (if (!confirm.mode.paymentStartEnabled && compensation.mode != CompensationMode.NONE) " · 결제 시작이 없는 확정 모드는 seat.compensation.mode=none도 함께 준다" else "") +
+                    seatMapHint
             }
             check(compensation.mode in COMPENSATION_MODES) {
                 "$ENABLED_KEY=true는 seat.compensation.mode=none · refund에서만 쓴다 — 현재 ${compensation.mode.name.lowercase().replace('_', '-')} " +
-                    "(묶음 + auth-capture · substitute는 지원하지 않는다 · ADR-018 설계-6 · 7) · $DISABLE_HINT"
+                    "(묶음 + auth-capture · substitute는 지원하지 않는다 · ADR-018 설계-6 · 7) · $DISABLE_HINT$seatMapHint"
             }
         }
 

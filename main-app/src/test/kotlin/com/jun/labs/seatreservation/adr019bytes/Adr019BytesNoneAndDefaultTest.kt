@@ -104,6 +104,7 @@ class Adr019BytesDefaultObjectsTest : Adr019BytesBase() {
 
     @Test
     fun `§1 기본 objects — 키 없음은 objects(gzip 요청에도 압축 없는 objects 바이트 · 캐시는 1단계 그대로)`() {
+        // '기본'은 이제 'test' 프로필 값이다 — 키 없음은 application-test.yml의 cache-form: objects를 본다(코드 · application.yml 기본 bytes가 아님 · 기본값 교체 2026-12-03 재합의 5)
         repeat(30) { seat() }
         val db0 = requests("db")
         val c0 = requests("cache")

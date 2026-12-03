@@ -19,7 +19,10 @@ import kotlin.test.assertTrue
  * 어느 기동 경로(Flyway 켬 · 끔)든 첫 거부 메시지에 seat.seat-map.mode=none 안내가 있다. 운영 기본값(application.yml 하나 — 'test' 프로필 없음)으로 띄운다.
  * ① Flyway 켬: 관문 맨 앞 좌석 맵 검사 — 같은 메시지에 확정 current · 묶음 끄기 안내도 함께(그 안내만 따르면 ADR-015 규칙 1에 다시 걸리지 않게) · 스키마 무변경.
  * ② Flyway 끔: @PostConstruct 검사 순서는 정해지지 않는다 — PG 주소가 없으면 보상 검사가 먼저 거부할 수 있어 그 메시지에도 안내가 있어야 한다.
+ *    묶음 검사(확정 · 보상 분기)도 먼저 거부할 수 있어 그 메시지에도 안내가 있어야 한다.
  * ③ 다른 기동 검사가 sweep 아닌 만료 방식을 안내하면(lazy 정리 검사 — lazy-sweep · derived로 띄워라) 좌석 맵 안내도 함께.
+ * ④ 좌석 맵 첫 거부의 안내(지금 설정 기준 — 좌석 맵 none · 확정 current · 묶음 끔 · 보상 none · lazy면 정리 schedule)를 모두 따르면 다시 거부되지 않고 뜬다.
+ * ⑤ 좌석 맵을 none으로 명시하면 ADR-015 규칙 1 거부에 닿는다 — 그 메시지에 확정 current · 묶음 끄기 안내(ADR-018 D7 — 좌석 맵 메시지가 같은 키를 내도 규칙 1을 따로 본다).
  */
 class SeatMapDefaultStartupHintTest : BootTestBase() {
 
@@ -69,6 +72,19 @@ class SeatMapDefaultStartupHintTest : BootTestBase() {
                 assertOneHasAll(bootFailure(url, props), "Flyway 끔 · $expiry · PG 주소 ${if (withPg) "있음" else "없음"}", "seat.seat-map.mode=none")
             }
         }
+        // 묶음 검사(묶음 키 없음 = 켬)가 먼저 거부하는 조합 — 확정 분기(current · 보상 none) · 보상 분기(기본 conditional-extend · auth-capture)
+        // 단, Flyway를 끈 기동은 @PostConstruct 순서를 보장하지 않는다(지금 실행에서는 묶음 검사가 먼저 거부한다 — 묶음 메시지의 안내를 지우면 실패).
+        // 각 거부 메시지의 안내를 결정적으로 확인하는 것은 직접 호출 시험(SeatMapStartupHintDirectTest)이다.
+        val groupFirst = mapOf(
+            "묶음 확정 분기(current · 보상 none)" to mapOf("seat.confirm.mode" to "current", "seat.compensation.mode" to "none"),
+            "묶음 보상 분기(auth-capture)" to mapOf("seat.compensation.mode" to "auth-capture", pg),
+        )
+        for ((why, extra) in groupFirst) {
+            for (expiry in nonSweep) {
+                val props = mapOf(prod, sched, "seat.hold.expiry-mode" to expiry, "spring.flyway.enabled" to "false") + extra
+                assertOneHasAll(bootFailure(url, props), "Flyway 끔 · $expiry · $why", "seat.seat-map.mode=none")
+            }
+        }
     }
 
     @Test
@@ -80,5 +96,35 @@ class SeatMapDefaultStartupHintTest : BootTestBase() {
         }
         val m = e.message.orEmpty()
         assertTrue("lazy-sweep" in m && "seat.seat-map.mode=none" in m, "정리 검사 메시지: $m")
+    }
+
+    @Test
+    fun `④ 좌석 맵 첫 거부의 안내를 모두 따르면 다시 거부되지 않는다(Flyway 켬 · PG 주소 있음)`() {
+        // 만료 방식 → 첫 거부가 더 안내해야 하는 키(지금 설정 기준). 운영 기본값은 확정 conditional-extend · 묶음 켬 · 보상 refund —
+        // 정리는 boot()의 옛 동작 고정(OLD_DEFAULTS — cleanup.mode=none)이라 lazy는 정리 schedule 안내도 있어야 한다
+        val cases = mapOf(
+            "lazy-sweep" to emptyList(),
+            "derived" to emptyList(),
+            "lazy" to listOf("seat.hold.counter-drift.cleanup.mode" to "schedule"),
+        )
+        val always = listOf(
+            "seat.seat-map.mode" to "none", "seat.confirm.mode" to "current", "seat.hold-group.enabled" to "false", "seat.compensation.mode" to "none",
+        )
+        for ((expiry, more) in cases) {
+            val url = freshDbUrl()
+            val base = mapOf(prod, pg, sched, "seat.hold.expiry-mode" to expiry)
+            val hints = always + more
+            val why = expiry
+            assertOneHasAll(bootFailure(url, base), why, *hints.map { (k, v) -> "$k=$v" }.toTypedArray())
+            val err = bootFailure(url, base + hints)
+            assertTrue(err == null, "$why — 안내 ${hints}대로 고쳤는데 다시 거부: ${err?.let { e -> generateSequence(e) { it.cause }.take(20).map { it.message?.take(500) }.toList() }}")
+        }
+    }
+
+    @Test
+    fun `⑤ 좌석 맵 none 명시 + 키 없음 + expiry lazy — ADR-015 규칙 1 거부에 확정 current · 묶음 끄기 안내`() {
+        val err = bootFailure(freshDbUrl(), mapOf(prod, pg, sched, "seat.hold.expiry-mode" to "lazy", "seat.seat-map.mode" to "none"))
+        // 'sweep(A)에서만 쓴다'는 규칙 1 문구에만 있다 — 좌석 맵 · 묶음 메시지와 가른다
+        assertOneHasAll(err, "규칙 1 거부", "seat.hold.expiry-mode=sweep(A)에서만 쓴다", "규칙 1", "seat.confirm.mode=current", "seat.hold-group.enabled=false")
     }
 }

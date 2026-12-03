@@ -1,9 +1,12 @@
 package com.jun.labs.seatreservation.service.impl.seatmap
 
+import com.jun.labs.seatreservation.service.CompensationProperties
 import com.jun.labs.seatreservation.service.ConfirmMode
 import com.jun.labs.seatreservation.service.ExpiryMode
+import com.jun.labs.seatreservation.service.HoldGroupProperties
 import com.jun.labs.seatreservation.service.SeatConfirmProperties
 import com.jun.labs.seatreservation.service.SeatHoldProperties
+import com.jun.labs.seatreservation.service.SeatHoldProperties.CleanupMode
 import com.jun.labs.seatreservation.service.SeatMapMode
 import com.jun.labs.seatreservation.service.SeatMapProperties
 import com.jun.labs.seatreservation.service.impl.holdgroup.HoldGroupStartupCheck
@@ -24,15 +27,24 @@ class SeatMapStartupCheck(
     private val properties: SeatMapProperties,
     private val hold: SeatHoldProperties,
     private val confirm: SeatConfirmProperties,
+    private val compensation: CompensationProperties,
+    private val holdGroup: HoldGroupProperties,
 ) {
     @PostConstruct
-    fun check() = checkConfig(properties, hold, confirm)
+    fun check() = checkConfig(properties, hold, confirm, compensation, holdGroup)
 
     companion object {
         /** sweep 아닌 만료 방식을 안내하는 다른 기동 검사 메시지에 붙인다 — 좌석 맵 기본 event라 그 방식으로 띄우려면 좌석 맵도 바꿔야 한다(명세 E4) */
         const val NONE_HINT = " · 좌석 맵 조회는 기본 event(sweep 전용)라 lazy · lazy-sweep · derived 만료 방식으로 띄울 때는 seat.seat-map.mode=none(또는 ttl · redis)도 함께 준다(ADR-019 설계-3)"
 
-        fun checkConfig(properties: SeatMapProperties, hold: SeatHoldProperties, confirm: SeatConfirmProperties) {
+        /** [compensation] · [holdGroup]은 거부 안내에만 쓴다(판정은 좌석 맵 · 만료 방식만 본다) */
+        fun checkConfig(
+            properties: SeatMapProperties,
+            hold: SeatHoldProperties,
+            confirm: SeatConfirmProperties,
+            compensation: CompensationProperties,
+            holdGroup: HoldGroupProperties,
+        ) {
             val usesSignal = properties.mode == SeatMapMode.EVENT || properties.push.enabled
             check(!usesSignal || hold.expiryMode == ExpiryMode.SWEEP) {
                 val asked = listOfNotNull(
@@ -42,8 +54,7 @@ class SeatMapStartupCheck(
                 "$asked 는 seat.hold.expiry-mode=sweep에서만 쓴다 — 현재 ${hold.expiryMode.name.lowercase().replace('_', '-')} " +
                     "(lazy · lazy-sweep · derived는 쓰기 없이 시각만으로 홀드가 풀려 변경 신호로 잡을 수 없다 · ADR-019 설계-3) · " +
                     "되돌리려면 seat.seat-map.mode=none(또는 ttl · redis) · seat.seat-map.push.enabled=false, 또는 seat.hold.expiry-mode=sweep" +
-                    // 관문은 이 검사를 맨 앞에서 돈다 — sweep 아닌 만료 방식은 확정 모드 current와만 뜨니(ADR-015 §설계-5 규칙 1) 그 안내도 함께 낸다(좌석 맵만 고쳐 다시 거부되지 않게)
-                    if (confirm.mode != ConfirmMode.CURRENT) " · sweep 아닌 만료 방식은 seat.confirm.mode=current도 함께 준다(ADR-015 §설계-5 규칙 1)${HoldGroupStartupCheck.CURRENT_HINT}" else ""
+                    keepExpiryHint(hold, confirm, compensation, holdGroup)
             }
             check(properties.mode !in TTL_MODES || properties.ttl > java.time.Duration.ZERO) {
                 "seat.seat-map.ttl은 0보다 커야 한다(seat.seat-map.mode=${properties.mode.tag}) — 현재 ${properties.ttl}"
@@ -53,6 +64,22 @@ class SeatMapStartupCheck(
                 "seat.seat-map.redis-timeout은 0보다 커야 한다(seat.seat-map.mode=redis — 좌석 맵 전용 Redis 명령 · 연결 제한 시간) — 현재 ${properties.redisTimeout} · 기본 200ms로 두려면 키를 지운다"
             }
         }
+
+        /**
+         * sweep 아닌 만료 방식을 그대로 두고 좌석 맵만 고칠 때 함께 줘야 하는 키(이 안내를 붙이는 거부는 그 만료 방식에서만 난다) — 관문은 이 검사를 맨 앞에서 돈다.
+         * 안내대로 고쳐 띄운 기동이 다른 기동 검사에 다시 거부되지 않게 지금 설정 기준으로 아직 맞지 않는 키만 낸다(명세 E4 · 판정은 각 검사 그대로):
+         * - sweep 아닌 만료 방식은 확정 모드 current와만 뜬다(ADR-015 §설계-5 규칙 1) · 묶음은 conditional-extend에서만(HoldGroupStartupCheck 확정 분기)
+         * - current는 결제 시작이 없어 보상 작업을 만드는 모드(none 밖)와 뜨지 않는다(CompensationScheduling.checkConfig — createsTasks · paymentStartEnabled)
+         * - lazy는 정리 ①이 켜져 있어야 한다(HoldStrategyStartupCheck lazy 정리 검사 — 이 검사는 reconciler 프로필에서 돌지 않으니 같은 기준)
+         */
+        private fun keepExpiryHint(hold: SeatHoldProperties, confirm: SeatConfirmProperties, compensation: CompensationProperties, holdGroup: HoldGroupProperties): String =
+            listOfNotNull(
+                " · sweep 아닌 만료 방식은 seat.confirm.mode=current도 함께 준다(ADR-015 §설계-5 규칙 1)".takeIf { confirm.mode != ConfirmMode.CURRENT },
+                HoldGroupStartupCheck.CURRENT_HINT.takeIf { holdGroup.enabled },
+                " · current는 결제 시작이 없어 seat.compensation.mode=none도 함께 준다(ADR-017 설계-4.2)".takeIf { compensation.mode.createsTasks },
+                " · lazy는 seat.hold.counter-drift.cleanup.mode=schedule도 함께 준다(ADR-014 코드 리뷰 CR14-1)"
+                    .takeIf { hold.expiryMode == ExpiryMode.LAZY && hold.counterDrift.cleanup.mode != CleanupMode.SCHEDULE },
+            ).joinToString("")
 
         private val TTL_MODES = setOf(SeatMapMode.TTL, SeatMapMode.REDIS)
     }
