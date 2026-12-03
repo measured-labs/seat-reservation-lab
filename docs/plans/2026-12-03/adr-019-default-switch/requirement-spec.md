@@ -22,6 +22,10 @@
   4. stakes · 자율성 · 발행 = **높음 · auto · 병합까지**(결과 보고 뒤 push · PR · 병합).
 - 재합의(2026-12-03 · 리뷰 루프 1 — `decisions.md`):
   5. 테스트 프로필 = **두 줄 유지**(`seat-map.mode: none` · `cache-form: objects`) — E5 안의 '한 줄'과 '기존 단언 무변경 · 지금과 같은 구성'이 충돌(cache-form 기본이 bytes가 되면 mode만 주는 1단계 시험이 bytes로 돌고 `Adr019BytesDefaultObjectsTest` '기본 objects' 단언이 깨짐) → 둘째를 지키는 쪽. '기본 objects' 이름의 시험이 프로필 값을 본다는 점은 시험 주석으로 밝힌다. Q/A 3 · E5 · 가정 1의 '한 줄'을 이것으로 읽는다.
+- 재합의(2026-12-03 · 리뷰 루프 2 — `decisions.md`):
+  6. 안내 사슬 = **공통 안내 하나로**: sweep 아닌 만료 방식일 때 붙는 안내를 함수 하나(`SeatMapStartupCheck.expiryHint`)로 만들고 좌석 맵 · 묶음 · 보상 · lazy 정리 · ADR-015 규칙 1 메시지가 같이 쓴다 — 어느 검사가 먼저 거부하든 안내를 모두 따르면 다시 거부되지 않게(E4).
+- 재합의(2026-12-04 · 리뷰 루프 3 — `decisions.md`):
+  7. E4의 보장 범위 = **좌석 전략 · 매수 방식(limit-strategy) · inject-app이 기본값일 때**. 그 밖 조합(예: limit-strategy=none · inject-app.enabled=true)은 ADR-015 규칙 2 · 5 등 다른 규칙이 따로 거부하며 공통 안내에 들지 않는다 — 코드 주석에 범위를 적고 NEXT 후보로 둔다. reconciler 프로필 메시지에는 공통 안내를 붙이지 않는다(E7).
 
 ---
 

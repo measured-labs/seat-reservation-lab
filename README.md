@@ -45,9 +45,12 @@
 | 결제 확정 | 결제 시작 시 홀드 연장 + 결제 마감 시각(`conditional-extend` + `payBy`) | ADR-015, 016 |
 | 확정 실패 시 | 즉시 환불(`refund`) | ADR-017 |
 | 연석(2석) 선점 | 묶음 홀드 API. 좌석 id 순으로 `FOR UPDATE NOWAIT`(`split`)해 둘 다 잡거나 둘 다 놓는다 | ADR-018 |
+| 좌석 맵 조회 | 변경 시 갱신 + 바이트 캐시(`event` + `bytes`, 담는 형태 gzip). 앱 한 대 전제 | ADR-019 |
 | 측정용 앱 | 메모리 2g + 세대형 ZGC, k6 버전 고정, 측정 전 k6 PC 점검 | ADR-010, 011 |
 
 묶음 홀드 API는 확정 모드 `conditional-extend`, 보상 모드 `none` 또는 `refund`, 마이그레이션 V16에서만 뜬다. 맞지 않는 구성은 기동을 거부하고, 꺼야 할 키를 메시지로 알려 준다. 확정 모드 `current`, 보상 모드 `auth-capture`·`substitute`, `spring.flyway.target` 16 미만으로 도는 옛 하네스를 지금 이미지로 다시 돌릴 때는 `seat.hold-group.enabled=false`를 함께 준다. 측정 때 쓴 이미지 태그로 돌리면 그대로 뜬다.
+
+좌석 맵 조회 기본값 `event`는 홀드 만료 방식 `sweep`에서만 뜬다. 만료 방식을 `lazy`·`lazy-sweep`·`derived`로 띄우거나 앱을 여러 대로 띄우는 구성, 그리고 그런 옛 하네스를 지금 이미지로 다시 돌릴 때는 `seat.seat-map.mode=none`을 함께 준다(자세한 까닭은 아래 '초기 구상' 절의 좌석 맵 문단).
 
 ## 결정 기록 (ADR)
 
