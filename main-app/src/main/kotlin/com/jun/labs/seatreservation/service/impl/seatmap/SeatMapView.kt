@@ -160,7 +160,7 @@ class SeatMapView(
         query.seatsIn(scheduleId, seatIds).map { SeatMapChange(it.seatId, it.status == SeatStatus.AVAILABLE) }
 
     /**
-     * event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 항목을 지운다.
+     * event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 지금 상태보다 오래된 항목을 지운다(그 사이 지금 상태로 담긴 맵은 둔다).
      * background는 항목을 지우지 않는다 — 세대가 오른 것으로 낡음이 표시되고, 같은 잠금 아래 재생성을 예약한다([RebuildState.signal]).
      * [seatIds] = 이 쓰기가 바꾼 좌석 — patch면 같은 잠금 아래 고칠 목록에 더한다. null(좌석을 모름)이면 patch의 다음 재생성은 전체 읽기다.
      */
@@ -169,8 +169,11 @@ class SeatMapView(
             // 방금 뺀 상태를 잡았다 — 표에서 새 상태를 다시 얻는다
         }
         if (background != null) return
-        localSeats.remove(scheduleId)
-        localBodies.remove(scheduleId)
+        SeatMapTestHooks.afterSignal?.invoke(scheduleId)
+        // 지금 상태보다 오래된 항목만 지운다 — 신호와 지우기 사이에 지금 상태로 담긴 맵(그 사이 재생성)을 지우면 같은 상태로 DB를 다시 읽는다(명세 §8 재생성 수)
+        val now = stamp(scheduleId)
+        localSeats.computeIfPresent(scheduleId) { _, c -> c.takeIf { it.stamp == now } }
+        localBodies.computeIfPresent(scheduleId) { _, c -> c.takeIf { it.stamp == now } }
     }
 
     /**
@@ -221,6 +224,7 @@ class SeatMapView(
             }
             return respond(cached.value, cached.readAt, fromCache)
         }
+        SeatMapTestHooks.afterMiss?.invoke(scheduleId)
         if (coalesces) return coalesced(scheduleId, before, cache, make)
         val readAt = clock.instant()
         val value = rebuild(scheduleId, make).value
@@ -242,6 +246,7 @@ class SeatMapView(
         }
         val changed = taken?.seats.orEmpty()
         val base = taken?.base?.takeIf { b -> changed.all { id -> b.binarySearchBy(id) { it.seatId } >= 0 } }
+        SeatMapTestHooks.beforeRebuild?.invoke(scheduleId)
         (if (base != null) m.patch!! else m.full).increment()
         val sample = io.micrometer.core.instrument.Timer.start(meters)
         try {
@@ -328,6 +333,7 @@ class SeatMapView(
         var kept: List<SeatMapSeat>? = null
         var failure: Throwable? = null
         try {
+            state.readStarted()
             val readAt = clock.instant()
             val rebuilt = rebuild(scheduleId, make, flight.taken)
             if (store(scheduleId, cache, Cached(rebuilt.value, readAt, flight.stamp)) && flight.taken != null) kept = rebuilt.seats
@@ -408,7 +414,7 @@ class SeatMapView(
         private var retired = false
         /** background 예약이 스케줄러에 들어가 아직 시작하지 않았다 */
         @Volatile private var scheduled = false
-        /** 마지막 재생성 시작(System.nanoTime — 시계 조정과 무관) · 없으면 null */
+        /** 마지막 재생성 시작(DB를 읽으러 간 시각 — [readStarted] · System.nanoTime — 시계 조정과 무관) · 없으면 null */
         private var lastStart: Long? = null
         /** patch — 마지막 담긴 맵(기준 맵) · 없으면 null */
         private var base: PatchBase? = null
@@ -445,6 +451,14 @@ class SeatMapView(
             return start(epoch, failures)
         }
 
+        /**
+         * 시작한 재생성이 DB를 읽으러 간다([fly]) — 마지막 재생성 시작(W 기준 — R4)은 여기서만 바꾼다. 시작했지만 이미 담긴 맵을 내고 끝난 시도([coalesced])는
+         * DB를 읽지 않았으므로 W 기준이 아니다. 진행 중인 재생성이 있는 동안에는 예약하지 않으므로([scheduleIfStale]) 시작과 이 기록 사이에 이 값을 읽는 곳이 없다
+         */
+        @Synchronized fun readStarted() {
+            lastStart = System.nanoTime()
+        }
+
         /** 낡은 맵을 낸 조회 — 예약도 진행 중인 재생성도 없으면(재생성 실패 · 스케줄러 거부 뒤) 다시 예약한다. 평소에는 잠그지 않고 돌아간다 */
         fun ensureScheduled() {
             if (scheduled || running != null) return
@@ -456,7 +470,6 @@ class SeatMapView(
          * 좌석을 모르는 무효화가 없을 때만 쓴다(아니면 전체 읽기 — 그래도 목록은 가져간다: 전체 읽기가 덮는다).
          */
         private fun start(epoch: AtomicLong, failures: AtomicLong): Flight {
-            lastStart = System.nanoTime()
             val stamp = Stamp(epoch.get(), generation)
             if (!patches) return Flight(stamp, null).also { running = it }
             val mark = failures.get()

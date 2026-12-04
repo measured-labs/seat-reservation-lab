@@ -203,21 +203,34 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
     private fun setHeld(seatId: Long) = jdbcTemplate.update("UPDATE product_seat SET status = 'HELD' WHERE id = ?", seatId)
 
     @Test
-    fun `예약 합치기(W) — W 안 무효화 여럿은 재생성 하나로 합쳐지고 마지막 재생성 시작 + W 전에는 시작하지 않는다 · 그동안 조회는 옛 맵`() {
+    fun `예약 합치기(W) — 예약이 돌기 전 무효화 여럿은 재생성 하나로 합쳐지고 마지막 재생성 시작 + W 전에는 시작하지 않는다 · 그동안 조회는 옛 맵`() {
         val (a, b) = seats(2)
+        // 예약이 무효화 열 번보다 먼저 돌지 않게(실행 속도와 무관하게) 다른 회차의 재생성으로 스케줄러 스레드 하나를 잡아 둔다 — 스케줄러 대기(R4 상한)
+        val s2 = productScheduleRepository.save(ProductSchedule(productId = schedule.productId, startsAt = schedule.startsAt.plusSeconds(3600))).id!!
+        productSeatRepository.save(ProductSeat(scheduleId = s2, section = "A", rowNo = 1, seatNo = 1))
         val w = Duration.ofMillis(500)
         val registry = SimpleMeterRegistry()
         val v = view(w, registry)
+        val occupied = CountDownLatch(1)
+        val free = CountDownLatch(1)
         try {
+            v.availability(s2)
             val reads = CopyOnWriteArrayList<Long>()
-            SeatMapTestHooks.afterDbRead = { id -> if (id == s) reads += System.nanoTime() }
+            SeatMapTestHooks.afterDbRead = { id ->
+                if (id == s) reads += System.nanoTime()
+                if (id == s2 && Thread.currentThread().name == "seatmap-rebuild") { occupied.countDown(); free.await(30, TimeUnit.SECONDS) }
+            }
+            v.invalidate(s2)
+            assertTrue(occupied.await(10, TimeUnit.SECONDS), "회차 2 재생성이 스케줄러 스레드를 잡았다")
             val t0 = System.nanoTime()
             assertEquals(mapOf(a to true, b to true), v.availability(), "첫 조회(맵 없음 — 직접 재생성)")
             setHeld(a)
             repeat(5) { v.invalidate(s) }
-            assertEquals(mapOf(a to true, b to true), v.availability(), "W 안 — 옛 맵")
+            assertEquals(mapOf(a to true, b to true), v.availability(), "예약 전 — 옛 맵")
             setHeld(b)
             repeat(5) { v.invalidate(s) }
+            assertEquals(1, reads.size, "무효화 열 번 동안 예약된 재생성은 돌지 않았다(스케줄러 스레드가 잡혀 있다)")
+            free.countDown()
             assertTrueWithin("예약된 재생성이 돈다", 5_000) { reads.size >= 2 }
             assertTrue(reads[1] - t0 >= w.toNanos(), "마지막 재생성 시작 + W 전에 시작하지 않는다(${(reads[1] - t0) / 1_000_000}ms < ${w.toMillis()}ms)")
             assertTrueWithin("두 쓰기가 모두 담긴다") { v.availability() == mapOf(a to false, b to false) }
@@ -225,20 +238,24 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
             assertEquals(2, reads.size, "무효화 10번이 예약 하나로 합쳐졌다(첫 조회 1 + 재생성 1)")
             assertTrue(registry.count(M_STALE) >= 1.0, "W 안 조회는 낡은 응답으로 센다")
         } finally {
+            free.countDown()
             v.shutdown()
         }
     }
 
     @Test
-    fun `W 반영 주기 — 쓰기가 W보다 짧은 간격으로 계속되는 동안에도 대략 W마다 재생성이 돌아 반영된다(무효화가 예약을 뒤로 미루지 않는다)`() {
-        // 명세 R4 예약 시각 = max(지금, 마지막 재생성 시작 + W) — 무효화마다 '지금 + W'로 다시 미루면(debounce) 쓰기가 계속되는 동안 재생성이 돌지 않는다
+    fun `W 반영 주기 — 쓰기가 W보다 짧은 간격으로 계속되는 동안에도 재생성이 돌고(무효화가 예약을 뒤로 미루지 않는다) 재생성 시작 간격은 W 이상이다`() {
+        // 명세 R4 예약 시각 = max(지금, 마지막 재생성 시작 + W) — 무효화마다 '지금 + W'로 다시 미루면(debounce) 쓰기가 계속되는 동안 재생성이 돌지 않는다.
+        // 시간 상한은 단언하지 않는다(실행 환경에 기댄다 — 출력만) · 재생성 시작 = DB를 읽기 시작하기 직전(beforeRebuild)
         val ids = seats(40)
         val w = Duration.ofMillis(300)
-        val margin = Duration.ofMillis(400)
+        // 훅 시각은 W 기준(마지막 재생성 시작 — RebuildState.readStarted)을 기록한 조금 뒤다(보통 마이크로초 · GC 멈춤이 끼면 더) — 그 차이만 허용한다.
+        // 무효화가 W를 무시하면 간격은 쓰기 간격(≈ 50ms)이라 이 허용으로 가려지지 않는다
+        val hookSlack = Duration.ofMillis(10)
         val v = view(w, SimpleMeterRegistry())
         try {
             val reads = CopyOnWriteArrayList<Long>()
-            SeatMapTestHooks.afterDbRead = { id -> if (id == s) reads += System.nanoTime() }
+            SeatMapTestHooks.beforeRebuild = { id -> if (id == s) reads += System.nanoTime() }
             v.availability() // 맵 담기(첫 재생성)
             val first = ids[0]
             setHeld(first); v.invalidate(s)
@@ -253,11 +270,51 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
             }
             val writesEnd = System.nanoTime()
             val during = reads.count { it in firstWrite..writesEnd }
-            println("ADR-020 W 반영 주기: W ${w.toMillis()}ms · 쓰기 ${i}번(50ms 간격) · 쓰기 도중 재생성 $during · 첫 쓰기 반영 ${seenAt?.let { (it - firstWrite) / 1_000_000 }}ms")
-            assertTrue(during >= 2, "쓰기 도중 재생성 $during ≥ 2(대략 W마다 — 무효화가 예약을 미루면 0)")
-            val seen = seenAt ?: throw AssertionError("쓰기 도중 조회가 첫 쓰기 반영을 끝내 보지 못했다(무효화가 예약을 계속 미뤘다)")
-            assertTrue(seen - firstWrite <= (w + margin).toNanos(), "첫 쓰기 반영 ${(seen - firstWrite) / 1_000_000}ms ≤ W + 여유 ${(w + margin).toMillis()}ms")
+            val gaps = reads.zipWithNext { x, y -> (y - x) / 1_000_000.0 }
+            println("ADR-020 W 반영 주기: W ${w.toMillis()}ms · 쓰기 ${i}번(50ms 간격) · 쓰기 도중 재생성 $during · 시작 간격 ${gaps.map { "%.1f".format(it) }}ms · 첫 쓰기 반영 ${seenAt?.let { (it - firstWrite) / 1_000_000 }}ms")
+            assertTrue(during >= 1, "쓰기가 계속되는 동안 재생성 $during ≥ 1(무효화가 예약을 미루면 쓰기가 멈출 때까지 0)")
+            reads.zipWithNext().forEach { (x, y) ->
+                assertTrue(y - x >= (w - hookSlack).toNanos(), "재생성 시작 간격 ${(y - x) / 1_000_000.0}ms ≥ W ${w.toMillis()}ms(마지막 재생성 시작 + W 전에 시작하지 않는다)")
+            }
+            assertTrue(seenAt != null, "쓰기 도중 조회가 첫 쓰기 반영을 보았다(무효화가 예약을 계속 미루지 않았다)")
         } finally {
+            SeatMapTestHooks.beforeRebuild = null
+            v.shutdown()
+        }
+    }
+
+    @Test
+    fun `W 기준은 DB를 읽은 재생성 — 맵 없는 회차의 늦은 미스가 이미 담긴 맵으로 끝나면 마지막 재생성 시작을 바꾸지 않는다`() {
+        // 명세 R4 예약 = max(지금, 마지막 재생성 시작 + W) — '재생성'은 DB 읽기를 시작한 것. 담긴 맵을 낸 시도(DB를 읽지 않음)는 W 기준이 아니다
+        val (a) = seats(1)
+        val w = Duration.ofSeconds(1)
+        val v = view(w, SimpleMeterRegistry())
+        try {
+            val starts = CopyOnWriteArrayList<Long>()
+            SeatMapTestHooks.beforeRebuild = { id -> if (id == s) starts += System.nanoTime() }
+            val lateMissed = CountDownLatch(1)
+            val lateGo = CountDownLatch(1)
+            SeatMapTestHooks.afterMiss = { id ->
+                if (id == s && Thread.currentThread().name == "late") { lateMissed.countDown(); lateGo.await(30, TimeUnit.SECONDS) }
+            }
+            val late = Request("late") { v.availability() }
+            assertTrue(lateMissed.await(10, TimeUnit.SECONDS), "늦은 조회가 맵 없음(미스)을 보고 멈췄다")
+            assertEquals(mapOf(a to true), v.availability(), "첫 조회가 재생성해 담는다")
+            assertEquals(1, starts.size)
+            Thread.sleep(w.toMillis() + 200) // 첫 재생성 시작 + W가 지났다
+            lateGo.countDown()
+            assertEquals(mapOf(a to true), late.join().result, "늦은 조회는 이미 담긴 같은 상태의 맵을 낸다(${late.failure})")
+            assertEquals(1, starts.size, "늦은 조회는 DB를 읽지 않았다")
+            setHeld(a)
+            val signaled = System.nanoTime()
+            v.invalidate(s)
+            assertTrueWithin("무효화가 재생성을 예약해 돈다", 5_000) { starts.size >= 2 }
+            val waited = (starts[1] - signaled) / 1_000_000
+            assertTrue(waited < w.toMillis() / 2, "마지막 재생성 시작 + W가 이미 지났다 — 곧바로 재생성한다(${waited}ms · W ${w.toMillis()}ms)")
+            assertTrueWithin("새 맵") { v.availability() == mapOf(a to false) }
+        } finally {
+            SeatMapTestHooks.beforeRebuild = null
+            SeatMapTestHooks.afterMiss = null
             v.shutdown()
         }
     }
