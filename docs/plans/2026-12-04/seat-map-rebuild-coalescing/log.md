@@ -1,6 +1,6 @@
 # log — 좌석 맵 재생성 합치기 · 쓰기 속도 (새 ADR)
 
-> 명세: `requirement-spec.md`(작성 전) · 브랜치: 착수 때 main b476c2b84에서
+> 명세: `requirement-spec.md`(합의 2026-12-04) · 브랜치: 착수 때 main b476c2b84에서
 
 | 시각(KST) | 사건 | 결과 |
 |-----------|------|------|
@@ -21,10 +21,16 @@
 | 12-04 | docs 커밋 5f20dd6dd · 전체 `cleanTest test --rerun` 백그라운드(scratchpad/t05-full.log) ∥ 리뷰 루프 1 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr020/rv1 · base fc48f21dd · **리뷰한 SHA 5f20dd6dd** · diff 2,477줄 19파일 · 미러 = main-app · reconcile-core · docs/adr · ADR-019 계약 2 · spec · gradle — ledger · NEXT · measurement-log · k6 제외 · 보안 스캔: 키 패턴 오탐 1(disk-measurement) · 내부 IP 2곳 가림 · 홈 경로 0 · password 류 오탐 2(시험 변수 이름)) → codex high ∥ Opus 리뷰어 | 리뷰 1 · 전체 시험 실행 중 |
 | 12-04 | 전체 `cleanTest test --rerun`(5f20dd6dd 코드) BUILD SUCCESSFUL 46분 53초 · main-app XML 372 · 1975(= 1912 + 63) · 실패 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler 6 · 0 · 리뷰 루프 1 회수: codex high 지적 3 ∥ Opus(188,411 토큰) 지적 4(R2~R5 깨지는 순서 못 찾음) → ledger E1~E7 · 사용자 결정 3(합류 source=cache · 멈춤은 다음 ADR · R1 = 기존 지표 불변 + 새 지표 허용 — 재합의 9~11) · 수정 워커(Opus · 본 트리 · A1 · A2 · A3 · A6) · 메인 문서: ADR 설계-2 '같거나 그 뒤' · 합류 source · 멈춤 한계 문단 · 명세 R1 · R8 · 재합의 9~11 | 수정 워커 실행 중 |
 | 12-04 | 수정 워커 회수(Opus · 148,763 토큰 · 16:05~16:26): 시험 훅 3(beforeRebuild · afterMiss · afterSignal — 운영 null) · **G1 재현(기준 코드 실패: `마지막 재생성 시작 + W가 이미 지났다 — 곧바로 재생성한다(999ms · W 1000ms)`) → lastStart를 fly() 첫 줄 readStarted()로(DB를 읽으러 간 재생성만)** · **G2 재현(`PER_REQUEST: … 같은 상태로 다시 읽지 않는다 expected 2 but was 3` · single-flight도) → invalidate가 지금 stamp와 같은 항목은 두고 오래된 것만 지움(computeIfPresent · background는 지우지 않음 유지)** · G3 시작 간격(beforeRebuild) ≥ W − 10ms · 쓰기 중 재생성 ≥ 1 · 시간 상한 단언 제거(출력만) · G4 다른 회차 재생성으로 스케줄러를 잡아 결정적 · G5 pr > sf · 워커 실행 555 · 0 · 건너뜀 6 · adr020impl 3회 39 · 0 · 가정 1: sf = 무효화 + 1(244→245 등) · 고장 내기 3 · 메인: adr020impl 39 · 0 · 0 · adr020 29 · 0 · 0 · 메인 고장 내기(python — G2 수정을 remove로 되돌림 · MUT 2) → SeatMapRebuildCountTest G2 시험 실패 → 복구 cmp 같음 · code 커밋 98b38834f | 리뷰 루프 3 |
+| 12-04 | 리뷰 루프 3(마지막 · OUT=…/scratchpad/adr020/rv3 · **리뷰한 SHA 066d5f32a**) 회수: codex high 지적 3 ∥ Opus(207,372 토큰 · R2~R5 깨지는 순서 없음) 지적 5 → ledger K1~K8 · 채택 3(K1 per-request 무효화 동작 변경 — R1 · K2 · K3 시험 실행 지연 의존 — 루프 2 수정이 만든 것) · 후보 3 · 기각 2 · 루프 3 새 채택 3 → 규칙상 review unresolved → 사용자 결정 '고친 곳만 재점검 후 닫음'(user override) · 돌던 전체 시험(066d5f32a 코드)은 코드가 바뀌므로 중단(TaskStop — 데몬 유휴 확인) · 수정 워커(Opus · 본 트리) | 수정 워커 실행 중 |
 | 12-04 | 수정 워커 회수(Opus · 128,951 토큰 · 14:38~15:12): A1 합류 응답 fromCache(SeatMapView.kt:305) · KDoc · 새 source 시험 2 · A2 W 반영 주기 시험(W 300ms · 50ms 간격 1.5초 — 실측 재생성 5 · 반영 309~312ms) · A3 `pr >= 2 * sf`(실측 약 8배) · A6 `단순화:` 주석 2 · 워커 실행 553 · 0 · 건너뜀 6 · 고장 내기 3(A1 · 진짜 debounce · per-request를 single-flight로) · 메인: KDoc '끝없이 기다리는 요청이 없다' → 전제 명시(주석 한 줄 — 메인) · 실행 adr020impl 37 중 **실패 1(SeatMapPatchTest 가정 2 background — :127)** · adr020 29 · 0 · 메인 고장 내기(합류 → fromDb · MUT 1) → SeatMapSingleFlightTest source 시험 실패 → 복구 cmp 같음 · SeatMapPatchTest 4회 반복: 1회 실패(`round 25 — 다시 읽어도 같다 — Array sizes differ 4578 vs 4579`) → **간헐 실패 — 시험 경쟁(훅 쓰기가 writing=false 뒤 도착) 또는 구현 결함 미판별** → 진단 워커(Opus · 실행으로 가림 · 10회 반복) | 진단 중 |
 | 12-04 | 진단 워커 회수(Opus · 110,890 토큰 · 15:22~15:51): **시험 쪽 경쟁 — 구현 결함 아님** · 근거: 실패 뒤 3초 기다리면 맵 = 전체 읽기(match=true · 영구 불일치 없음) · writing=false 뒤 훅 쓰기 실측(run 4 라운드 25에 1건 · 훅 80ms 지연 시 60 중 20) · 늦은 훅 쓰기 0인 실패도 있어 둘째 원인 = 바이트는 같은데 재생성 예약 · 진행 중(통과 순간 stale +1 관측 6/150) → 시험이 '바이트 같음'을 '안정'으로 봄 · 수정: SeatMapPatchTest만(inHook 수 0까지 기다림 · awaitSettled = stale 안 오름 + 바이트 같음 · 단언 약화 없음) · 워커 10회 반복 12/12 × 10 · adr020 전체 66 · 0 · 메인: SeatMapView = 백업 cmp 같음 · DIAG 0 · adr020impl 3회 반복 37 · 0 × 3 · code 커밋 425151f63(A1 · A2 · A3 · A6 · KDoc 전제 · 시험 경쟁 정정) | 리뷰 루프 2 |
 | 12-04 | 리뷰 루프 2 packet(OUT=/tmp/claude-1000/-home-jun-project-lab-backend-labs-commerce/0961cd42-5c49-4146-8c52-81561cdbcc92/scratchpad/adr020/rv2 · base fc48f21dd · **리뷰한 SHA 4ecd87cad** · 누적 diff 2,674줄 + 루프 1 수정분 340줄 · 보안 스캔 0(IP 가림)) → codex high ∥ Opus · 그동안 **로컬 스모크**(bootJar 4ecd87cad 코드 · postgres:16 임시 컨테이너 seatlab-smoke-adr020 127.0.0.1:25441 · loadtest 프로필 · 보상 none · 조합마다 /internal/reset 1만 석 · 조회 8스레드 gzip + 쓰기 4스레드 선점(앞 300석) · 해제 50% · 15초 → 쓰기 멈춘 뒤 맵 = DB 좌석 상태(available ⇔ AVAILABLE)): default 조회 3,308 · 선점 571 · 재생성 full 1,062 · source db 1,062 · 일치 / sf-full 3,100 · 576 · full 156 · 합류 792 · db 156 · 일치 / sf-patch 3,127 · 575 · full 1 · patch 182 · 합류 991 · db 183 · 일치 / bg-full-100ms 8,543 · 541 · full 140 · stale 7,875 · db 1 · 일치 / bg-patch-0 8,997 · 551 · full 1 · patch 231 · stale 8,116 · 일치 · 모두 오류 0 · 비gzip 응답 정상 · 실패 지표 0 · 정합성 위반 0 · 거부 조합(patch + per-request) exit 1 · 메시지에 `seat.seat-map.rebuild.build` · single-flight 안내 · 컨테이너 제거 | 스모크 통과 · 리뷰 2 대기 |
 | 12-04 | 리뷰 루프 2 회수: codex high 지적 2(F1 R4 위반 · T1 시험 공백) ∥ Opus(179,239 토큰 · R1~R8 깨는 정확성 결함 없음) 지적 4(F2 = 루프 1 E7 재지적 · T1 · T2 · T3 시험 환경 의존) → ledger G1~G5 · 메인 판정: F1 채택(재현 먼저) · F2 E7 후보 → 다시 판정해 채택(새 근거: SeatMapRebuildCountTest `sf <= 무효화 + 1` 확률적 실패 · 2단계 재생성 지표 부풀림 · 재현 먼저) · 시험 3 채택 · 루프 2 새 채택 있음 → 루프 3 필요 · 수정 워커(Opus · 본 트리) | 수정 워커 실행 중 |
+| 12-04 | 루프 3 수정 워커 회수(Opus · 121,703 토큰 · 16:50~17:15): H1 per-request는 무조건 지움(기준 코드) · 조건부 지우기는 single-flight만 · H2 · H3 시험 훅 beforeRebuild → readStarted(scheduleId, nanos — W 기준 기록과 같은 잠금 안 같은 값) · W 반영 주기 간격 ≥ W(허용폭 제거) · W 기준 시험 상한 = 늦은 시도 푼 시각 + W · 워커 555 · 0 · 건너뜀 6 · adr020impl 3회 39 · 0 · 고장 내기 3 · 메인: adr020impl 39 · 0 · 0 · adr020 29 · 0 · 0 · 메인 고장 내기(python — `if (!coalesces)` 블록 제거 · MUT 1) → SeatMapRebuildCountTest '무효화의 지우기' 실패 → 복구 cmp 같음 · code 커밋 3143e8a68 · **표적 재점검 codex high(OUT=…/scratchpad/adr020/rv3p · fix diff 066d5f32a..3143e8a68 165줄)** ∥ 최종 전체 시험(scratchpad/t05-full3.log) | 재점검 · 전체 시험 실행 중 |
+| 12-04 | 표적 재점검 회수(codex high · rv3p): **'재점검 이상 없음'** — H1 SeatMapView.kt:172-182 · RebuildCountTest:79-104 · H2 :463-466 · BackgroundTest:254-275 · H3 BackgroundTest:299-310 → 리뷰 마감(루프 3 새 채택 3 — 사용자 결정 '고친 곳만 재점검 후 닫음' · user override · 재점검 이상 없음) | 전체 시험 대기 |
+| 12-04 | 최종 전체 시험(3143e8a68 코드 · t05-full3.log)이 세션 종료로 중단(main-app 시험 단계 · 결과 XML 0 · 남은 프로세스 · 컨테이너 0 확인) → 세션 재개 뒤 다시 실행(scratchpad/t05-full4.log) · 문서(README ADR-020 행 · 진행 상황 · ADR-020 상태 줄 · NEXT N00i) 작성 — 커밋 전 | 전체 시험 실행 중 |
+| 12-04 | 최종 전체 `cleanTest test --rerun`(3143e8a68 코드 · t05-full4.log) BUILD SUCCESSFUL 56분 44초 · rc 0 · 메인 XML 재계산: main-app 1,980(= 1,912 + 68) · 실패 0 · 오류 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler-app 6 · 0 | 완료 요약 · 문서 커밋 |
+| 12-04 | 완료 요약 워커 회수(Opus · 128,221 토큰 · 스니펫 git show에서 잘라 붙임) · 짚은 것: 스모크가 4ecd87cad 코드였음 → **최종 코드 3143e8a68로 스모크 다시**(bootJar · postgres:16 임시 컨테이너 · scratchpad/smoke20b): default full 980 · db 980 / sf-full 145 · 합류 798 / sf-patch full 1 · patch 175 · 합류 950 / bg-full-100ms 140 · stale 8,108 · db 1 / bg-patch-0 full 1 · patch 229 · stale 8,419 · 5조합 맵 = DB · 오류 0 · 실패 지표 0 · 정합성 위반 0 · 거부 exit 1 + 키 안내 · 컨테이너 제거 확인 · CS 이슈 0건 | 문서 커밋 · 결과 보고 |
 
 ## 요구 대조
 
@@ -45,10 +51,10 @@
 | T02 | spec §2 R4 | background: 맵 있으면 옛 맵 즉시 · 무효화 때 예약 max(지금, 마지막 시작 + W) · 회차당 예약 하나 · 재생성 중 무효화 → 담고 재예약 · 맵 없으면 single-flight · 실패 → 옛 맵 유지 + 지표 + 재예약 · stale 지표 | SeatMapView RebuildState.signal · scheduleIfStale · startBackground · finish · store · Background · d7b8b4cce · SeatMapBackgroundTest 9 · Adr020BackgroundTest 5 통과 | 닫음 |
 | T03 | spec §2 R5 | patch: 담긴 맵 + 신호 좌석 seatsIn · 신호 원자 전이(세대 + 좌석) · 목록 가져가기 원자 · 미적재 · 실패 때 되돌림 · 맵 없음 · 신호 실패 · 비움 · 맵에 없는 좌석 → full · rebuilds build=patch | SeatMapView RebuildState(signal · start · finish) · patched() · SeatMapChanges deliver · guarded · 721cb27ff · SeatMapPatchTest 12 · Adr020*PatchTest 13 통과 | 닫음 |
 | T03 | spec §8 가정 2 | patch 안정 맵 = 전체 읽기 바이트 일치 실증 | SeatMapPatchTest 가정 2 — 3조합 × 30회 바이트 일치 · 721cb27ff | 닫음 |
-| T05 | spec §5 | 전체 테스트 cleanTest test --rerun(main-app · mock-pg · reconciler 실패 0) | | 열림 |
+| T05 | spec §5 | 전체 테스트 cleanTest test --rerun(main-app · mock-pg · reconciler 실패 0) | 3143e8a68 코드 · t05-full4.log · main-app 1,980 · 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler 6 · 0(log 12-04 최종 전체 시험 행) | 닫음 |
 | T05 | spec §5 | 스모크(로컬 jar · 허용 조합 · 1만 석 · 선점 · 해제 섞은 동시 조회 · 안정 맵 = 전체 읽기 · 거부 조합 1) | log 12-04 스모크 행(5조합 일치 · 거부 1) · 스크립트 scratchpad/smoke20/smoke.py | 닫음 |
-| T05 | spec §5 | 듀얼 리뷰 루프(≤ 3) · 반증 1회 · diff self-review | | 열림 |
-| T05 | spec §9 05 · §10 | README · NEXT · 측정 로그 · ADR-020 상태 · push · PR(결과 보고 뒤) | | 열림 |
+| T05 | spec §5 | 듀얼 리뷰 루프(≤ 3) · 반증 1회 · diff self-review | 루프 1~3(ledger E1~E7 · G1~G5 · K1~K8) · 표적 재점검 이상 없음 · 마감 user override · 반증 = 스모크(다른 경로 · 동시 쓰기 · 거부 조합) + 재현 시험 G1 · G2 | 닫음 |
+| T05 | spec §9 05 · §10 | README · NEXT · 측정 로그 · ADR-020 상태 · push · PR(결과 보고 뒤) | README ADR-020 행 · NEXT N00i · measurement-log 12-04 행 · ADR-020 상태 줄(docs 커밋) · push · PR은 결과 보고 뒤(허가 범위 — spec §7) | 닫음 |
 | T04 | spec §5 1~8 | blind 계약 테스트 8종(adr020/) | adr020/ 6파일 29건 · 708c7f9f1 | 닫음 |
 | T04 | spec §9 04 | 기준 SHA(fc48f21dd)에서 새 기능 시험 실패 확인(계약 원인) | fc48f21dd에서 29 중 실패 25 · 모두 계약 원인 · 통과 4 = 회귀 방지(log 위 행) | 닫음 |
 
@@ -74,3 +80,314 @@
 | G3 | T02 | 2 | codex 2 · opus 2 | SeatMapBackgroundTest.kt:233-263 | 코드로만 확인 — ② 테스트 공백 | 검증 | 반드시 필요 | 채택 — 시작 간격 관측 · 시간 상한 단언 제거 | fixed(98b38834f) |
 | G4 | T02 | 2 | opus 3 | SeatMapBackgroundTest.kt:214-225 | 코드로만 확인 — ② 테스트 공백(환경 의존) | 검증 | 하면 좋다 | 채택 — 결정적 판정 | fixed(98b38834f) |
 | G5 | T01 | 2 | opus 4 | SeatMapRebuildCountTest.kt:46-73 | 코드로만 확인 — ② 테스트 공백(환경 의존) | 검증 | 하면 좋다 | 채택 — pr > sf | fixed(98b38834f) |
+| K1 | T01 | 3 | opus 5 | SeatMapView.kt:171-176 · packet-loop2-fix.md:37-44 | 코드로만 확인 — ③ 명세 위반(R1 — per-request 경합 구간 지표 분포 변경 · 시험 SeatMapRebuildCountTest가 그 변경을 고정) | 계약 | 반드시 필요 | 채택 — 조건부 지우기는 합치기 timing에만 | fixed(3143e8a68) |
+| K2 | T02 | 3 | opus 1 | SeatMapBackgroundTest.kt:254 · :258 · :276-278 | 코드로만 확인 — ② 테스트 공백(실행 지연 의존 · 리뷰어 재현 방법: 첫 훅 sleep 20ms) | 검증 | 하면 좋다 | 채택 | fixed(3143e8a68) |
+| K3 | T02 | 3 | opus 2 | SeatMapBackgroundTest.kt:309-313 | 코드로만 확인 — ② 테스트 공백(시간 상한 단언) | 검증 | 하면 좋다 | 채택 | fixed(3143e8a68) |
+| K4 | T01 · T03 | 3 | opus 3 | SeatMapView.kt:506-509 · :315-318 | 미실행 — 후보 | 검증 | 있으면 좋다 | 후보(B) — 상태 빼기 경로 · 담긴 맵 내는 분기의 결정적 시험 → NEXT | open |
+| K5 | T02 | 3 | codex 1 | SeatMapView.kt:196 · :448 · :483 | 미실행 — 후보(loadtest 초기화 경로만) | 가용성 | 있으면 좋다 | 후보(B) — 전체 비움이 예약을 정리하지 않아 비움 뒤 첫 W 하한 우회 → NEXT | open |
+| K6 | T03 | 3 | codex 3 | Adr020Support.kt:119 · SeatMapPatchTest.kt:48 | 미실행 — 후보 | 검증 | 있으면 좋다 | 후보(B) — gzip 바이트 직접 비교(같은 입력 → 같은 바이트라 위험 낮음) → NEXT | open |
+| K7 | T01 | 3 | codex 2 | SeatMapView.kt:250 · :257 · SeatMapQuery.kt:32 | 미실행 — 전에 판정 | 계약 | 해당 없음 | 기각 — 404는 재생성 실패가 아니라 대상 없음(T01 회수 때 판정 · log) | — |
+| K8 | T04 | 3 | opus 4 | Adr020Support.kt:83-91 | 미실행 — 기각 | 검증 | 해당 없음 | 기각 — 같은 불변식을 구현자 시험 awaitParked(WAITING만)가 엄격히 막음(Adr020ImplSupport.kt:59-65) | — |
+
+## 완료 요약
+
+> 2026-12-04 · 기준: 작업 시작 main b476c2b84 · 코드 마지막 커밋 3143e8a68 · 코드 diff = `git diff b476c2b84..3143e8a68 -- main-app/src/main`(6파일 +532 −16) · 스니펫은 모두 `git show <커밋>:<경로>`에서 줄 범위를 그대로 잘라 붙였다(작업 트리 main-app/src/main = 3143e8a68과 diff 0).
+
+### 무엇이 됐나
+
+- event 좌석 맵 캐시에 재생성 방식 설정 세 키(`seat.seat-map.rebuild.timing` per-request 기본 · single-flight · background / `min-interval` W — background만 / `build` full 기본 · patch)를 더했다. 기본값은 지금 그대로이고, 맞지 않는 4조합은 기동을 거부한다.
+- 재생성 지표 5종(`seat.seatmap.rebuilds{build}` · `rebuild.duration` · `rebuild.joined` · `stale` · `rebuild.failures`)을 낸다. 합류한 요청은 `seat.seatmap.requests` source=cache로 센다(재합의 10). docs 쪽은 번호 이동 12차(옛 020 · 021 · 022 → 021 · 022 · 023, 커밋 ba781de11)와 ADR-020 설계 초안이다.
+
+### 검증
+
+| 항목 | 결과 | 근거(log) |
+|---|---|---|
+| 최종 전체 시험 | 3143e8a68 코드 `cleanTest test --rerun` BUILD SUCCESSFUL 56분 44초 · rc 0 · main-app 1,980(= 1,912 + 68) · 실패 0 · 오류 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler-app 6 · 0 | log 12-04 최종 전체 시험 행(t05-full4.log · 메인 XML 재계산) |
+| blind 계약 시험 | adr020/ 6파일 29건 — 기준 fc48f21dd에서 실패 25(모두 계약 원인) · 통과 4 → 3143e8a68에서 29 · 0 · 0 | log blind 워커 회수 행 · 루프 3 수정 워커 회수 행 |
+| 구현자 시험 | adr020impl 39 · 0 · 0(루프 3 수정 뒤 메인 실행) · 진단 뒤 3회 반복 통과 | log 루프 3 수정 워커 회수 행 · 진단 워커 회수 행 |
+| 가정 1(동시 미스가 재생성을 부풀림) | 같은 부하 무효화 140번 → 재생성 per-request 1,130 · single-flight 141(합류 987) · 루프 1 수정 뒤 `pr >= 2 * sf`(실측 약 8배) | log T01 회수 행 · 수정 워커 회수(A3) 행 |
+| 가정 2(patch 안정 맵 = 전체 읽기) | 3조합 × 30회 바이트 일치 30/30 × 3 | log T03 회수 행 |
+| 스모크 | 최종 코드 3143e8a68 bootJar · postgres:16 임시 컨테이너 · 1만 석 · 조회 8스레드 gzip + 선점 4스레드 15초 — 재생성 default full 980 · sf-full 145(합류 798) · sf-patch full 1 + patch 175(합류 950) · bg-full-100ms 140(stale 8,108) · bg-patch-0 full 1 + patch 229(stale 8,419) · 5조합 모두 쓰기 멈춘 뒤 맵 = DB 좌석 상태 · 오류 0 · 실패 지표 0 · 정합성 위반 0 · 거부 조합(patch + per-request) exit 1 + 키 안내 · 컨테이너 제거(앞선 4ecd87cad 스모크도 같은 결과) | log 최종 스모크 행 · 리뷰 루프 2 packet 행 |
+| 고장 내기(메인) | T01 epoch 비교 제거 · T02 W delay → 0 · T03 목록 되돌림 주석 처리 · 합류 → fromDb · G2 수정 되돌림 · `if (!coalesces)` 블록 제거 — 매번 해당 시험 실패 → 백업 복구 cmp 같음 | log 각 회수 행 |
+| 리뷰 | 설계 선검증(codex high · D1~D6 채택 · 재점검 이상 없음) · 듀얼 리뷰 루프 3회(E1~E7 · G1~G5 · K1~K8) · 루프 3 새 채택 3(K1~K3)으로 규칙상 unresolved → 사용자 결정 '고친 곳만 재점검 후 닫음'(user override) · 표적 재점검 codex high(066d5f32a..3143e8a68) '재점검 이상 없음' | log 리뷰 행 · 리뷰 ledger |
+
+### 핵심 diff before/after
+
+**1. 무효화 — per-request는 그대로 지우고, single-flight는 오래된 항목만 지우고, background는 지우지 않는다(R1 · K1)**
+
+before — `b476c2b84:main-app/src/main/kotlin/com/jun/labs/seatreservation/service/impl/seatmap/SeatMapView.kt:120-125`
+
+```kotlin
+    /** event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고 항목을 지운다 */
+    fun invalidate(scheduleId: Long) {
+        generations.merge(scheduleId, 1L, Long::plus)
+        localSeats.remove(scheduleId)
+        localBodies.remove(scheduleId)
+    }
+```
+
+after — `3143e8a68:main-app/src/main/kotlin/com/jun/labs/seatreservation/service/impl/seatmap/SeatMapView.kt:162-183`
+
+```kotlin
+    /**
+     * event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 항목을 지운다. per-request(기본)는 기준 코드 그대로 무조건 지운다(R1).
+     * single-flight는 지금 상태보다 오래된 항목만 지운다(신호와 지우기 사이에 지금 상태로 담긴 맵은 둔다).
+     * background는 항목을 지우지 않는다 — 세대가 오른 것으로 낡음이 표시되고, 같은 잠금 아래 재생성을 예약한다([RebuildState.signal]).
+     * [seatIds] = 이 쓰기가 바꾼 좌석 — patch면 같은 잠금 아래 고칠 목록에 더한다. null(좌석을 모름)이면 patch의 다음 재생성은 전체 읽기다.
+     */
+    fun invalidate(scheduleId: Long, seatIds: Collection<Long>? = null) {
+        while (!newState(scheduleId).signal(seatIds)) {
+            // 방금 뺀 상태를 잡았다 — 표에서 새 상태를 다시 얻는다
+        }
+        if (background != null) return
+        SeatMapTestHooks.afterSignal?.invoke(scheduleId)
+        if (!coalesces) {
+            localSeats.remove(scheduleId)
+            localBodies.remove(scheduleId)
+            return
+        }
+        // single-flight — 지금 상태보다 오래된 항목만 지운다. 신호와 지우기 사이에 지금 상태로 담긴 맵(그 사이 재생성)을 지우면 같은 상태로 DB를 다시 읽는다(명세 §8 재생성 수)
+        val now = stamp(scheduleId)
+        localSeats.computeIfPresent(scheduleId) { _, c -> c.takeIf { it.stamp == now } }
+        localBodies.computeIfPresent(scheduleId) { _, c -> c.takeIf { it.stamp == now } }
+    }
+```
+
+**2. 조회 미스 경로 — background는 이 epoch의 맵이 있으면 기다리지 않고, single-flight는 `coalesced`로 간다(R2 · R3 · R4)**
+
+before — `b476c2b84:.../seatmap/SeatMapView.kt:151-162`
+
+```kotlin
+    /** [make] = DB에서 읽은 맵 → 캐시에 담을 형태(objects는 그대로 · bytes는 [toBody]) */
+    private fun <T : Any> local(scheduleId: Long, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
+        val before = stamp(scheduleId)
+        val now = clock.instant()
+        cache[scheduleId]?.takeIf { it.stamp == before && fresh(it.readAt, now) }?.let { return respond(it.value, it.readAt, fromCache) }
+        val readAt = clock.instant()
+        val seats = readDb(scheduleId)
+        SeatMapTestHooks.afterDbRead?.invoke(scheduleId)
+        val value = make(seats)
+        if (stamp(scheduleId) == before) cache[scheduleId] = Cached(value, readAt, before)
+        return respond(value, readAt, fromDb)
+    }
+```
+
+after — `3143e8a68:.../seatmap/SeatMapView.kt:219-239`
+
+```kotlin
+    /** [make] = DB에서 읽은 맵 → 캐시에 담을 형태(objects는 그대로 · bytes는 [toBody]) */
+    private fun <T : Any> local(scheduleId: Long, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
+        val before = stamp(scheduleId)
+        val now = clock.instant()
+        val cached = cache[scheduleId]
+        cached?.takeIf { it.stamp == before && fresh(it.readAt, now) }?.let { return respond(it.value, it.readAt, fromCache) }
+        if (background != null && cached != null && cached.stamp.epoch == before.epoch) {
+            // background — 이 epoch의 맵이 있으면 기다리지 않는다. 낡았으면 세고, 예약이 없으면(재생성 실패 · 스케줄러 거부 뒤) 다시 예약한다
+            if (!cached.stamp.atOrAfter(before)) {
+                rebuildMeters?.stale?.increment()
+                states[scheduleId]?.ensureScheduled()
+            }
+            return respond(cached.value, cached.readAt, fromCache)
+        }
+        SeatMapTestHooks.afterMiss?.invoke(scheduleId)
+        if (coalesces) return coalesced(scheduleId, before, cache, make)
+        val readAt = clock.instant()
+        val value = rebuild(scheduleId, make).value
+        if (stamp(scheduleId) == before) cache[scheduleId] = Cached(value, readAt, before)
+        return respond(value, readAt, fromDb)
+    }
+```
+
+**3. single-flight 합류(새 함수) — (epoch, 세대)가 같거나 뒤일 때만 합류 · 합류 응답은 source=cache · 이미 담긴 같은 상태 맵이면 다시 읽지 않음(R2 · R3 · E1 · G2)**
+
+before — 해당 코드 없음(미스마다 각 요청이 `readDb`, 위 2번 before)
+
+after — `3143e8a68:.../seatmap/SeatMapView.kt:292-329`
+
+```kotlin
+    private fun <T : Any> coalesced(scheduleId: Long, before: Stamp, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
+        while (true) {
+            val state = newState(scheduleId)
+            val (flight, mine) = state.startOrJoin(epoch, signalFailures) ?: continue
+            if (!mine) {
+                if (!flight.stamp.atOrAfter(before)) {
+                    try {
+                        flight.done.get()
+                    } catch (e: ExecutionException) {
+                        // 옛 재생성의 실패 — 이 요청은 다음 재생성을 받는다
+                    }
+                    continue
+                }
+                // 단순화: 합류 기다림에 제한 시간이 없다 — 재생성이 멈추면(DB 응답 없음 · statement timeout 없음) 합류 요청은 제한 없이 기다린다.
+                // 고칠 때: 다음 ADR — 기다림 제한 시간 · 진행 중 재생성 경과 시간 지표 · 쿼리 제한 시간
+                val built = try {
+                    flight.done.get()
+                } catch (e: ExecutionException) {
+                    throw e.cause ?: e
+                }
+                rebuildMeters?.joined?.increment()
+                // 합류한 요청은 DB를 읽지 않았다 — source=cache(source=db는 DB를 읽은 요청 수)
+                @Suppress("UNCHECKED_CAST")
+                return respond(built.value as T, built.readAt, fromCache)
+            }
+            // 앞 재생성이 이 상태(기록한 (epoch, 세대))의 맵을 이미 담고 끝났으면 그것을 낸다 — 앞 재생성은 담은 뒤에 내려오므로(담기 → [RebuildState.finish])
+            // 여기서 보이면 이미 담겼다. 그래서 같은 상태로 두 번 읽지 않는다(재생성 수 ≤ 상태가 바뀐 수 + 1). [before] 미스와 시작 사이 · 옛 재생성을 기다린 뒤에 생긴다.
+            // 이 재생성은 아무것도 담지 않으므로 patch면 가져간 목록을 되돌린다(kept = null)
+            cache[scheduleId]?.takeIf { it.stamp == flight.stamp }?.let { hit ->
+                state.finish(flight, states, failed = false, kept = null)
+                flight.done.complete(Built(hit.value, hit.readAt))
+                return respond(hit.value, hit.readAt, fromCache)
+            }
+            val built = fly(scheduleId, state, flight, cache, make)
+            @Suppress("UNCHECKED_CAST")
+            return respond(built.value as T, built.readAt, fromDb)
+        }
+    }
+```
+
+**4. 신호 — 바뀐 좌석 id를 무효화에 넘기고, 신호 전달 실패를 patch에 알린다(R5)**
+
+before — `b476c2b84:.../seatmap/SeatMapChanges.kt:54-57` · `:71-78`
+
+```kotlin
+    private fun deliver(scheduleId: Long, seatIds: List<Long>) {
+        if (invalidates) view.invalidate(scheduleId)
+        if (pushes) push.changed(scheduleId, seatIds)
+    }
+```
+
+```kotlin
+    private fun guarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            meters.counter(SIGNAL_FAILURES_METRIC).increment()
+            log.error("좌석 맵 변경 신호 전달 실패 — event 캐시 · 푸시가 이 변경을 놓쳤을 수 있다", e)
+        }
+    }
+```
+
+after — `3143e8a68:.../seatmap/SeatMapChanges.kt:54-57` · `:72-80`
+
+```kotlin
+    private fun deliver(scheduleId: Long, seatIds: List<Long>) {
+        if (invalidates) view.invalidate(scheduleId, seatIds)
+        if (pushes) push.changed(scheduleId, seatIds)
+    }
+```
+
+```kotlin
+    private fun guarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            meters.counter(SIGNAL_FAILURES_METRIC).increment()
+            view.signalFailed()
+            log.error("좌석 맵 변경 신호 전달 실패 — event 캐시 · 푸시가 이 변경을 놓쳤을 수 있다", e)
+        }
+    }
+```
+
+**5. 설정과 기동 거부 — yml 기본값 = 코드 기본값 · 기본값이면 검사하지 않음(R1 · R6)**
+
+before — `b476c2b84:main-app/src/main/resources/application.yml:80-82`(rebuild 키 없음)
+
+```yaml
+    bytes-encoding: gzip
+    push:
+      enabled: false
+```
+
+after — `3143e8a68:main-app/src/main/resources/application.yml:80-91`
+
+```yaml
+    bytes-encoding: gzip
+    push:
+      enabled: false
+    # 재생성 방식(ADR-020 — mode event에서만). 기본 = per-request · full · 0(지금 그대로 — 기본값 교체는 측정 뒤 별도 작업).
+    #   timing = per-request(미스를 만난 요청이 각자 DB를 읽는다) | single-flight(회차마다 재생성 하나 — 같거나 뒤 상태의 재생성을 기다리는 요청이 결과를 함께 받는다) |
+    #   background(맵이 있으면 옛 맵을 바로 내고 재생성 하나가 뒤에서 돈다). min-interval = background의 재생성 간격 하한 W(Duration).
+    #   build = full(회차 전체를 읽는다) | patch(신호된 좌석만 다시 읽어 고친다 — single-flight · background에서만).
+    #   기동 거부(자동 후퇴 없음): 기본값이 아닌 키 + mode가 event 아님 · patch + per-request · min-interval > 0 + background 아님 · min-interval < 0.
+    rebuild:
+      timing: per-request
+      min-interval: 0s
+      build: full
+```
+
+after — `3143e8a68:.../seatmap/SeatMapStartupCheck.kt:84-107`(새 함수 · before 없음)
+
+```kotlin
+        private fun checkRebuild(properties: SeatMapProperties) {
+            val r = properties.rebuild
+            if (r == SeatMapProperties.Rebuild()) return
+            val set = listOfNotNull(
+                "$REBUILD_TIMING_KEY=${r.timing.key}".takeIf { r.timing != RebuildTiming.PER_REQUEST },
+                "$REBUILD_MIN_INTERVAL_KEY=${r.minInterval}".takeIf { !r.minInterval.isZero },
+                "$REBUILD_BUILD_KEY=${r.build.key}".takeIf { r.build != RebuildBuild.FULL },
+            ).joinToString(" · ")
+            check(!r.minInterval.isNegative) {
+                "${REBUILD_MIN_INTERVAL_KEY}는 0 이상이어야 한다 — 현재 ${r.minInterval} · 기본 0으로 두려면 키를 지운다(ADR-020 설계-5)"
+            }
+            check(properties.mode == SeatMapMode.EVENT) {
+                "$set 는 seat.seat-map.mode=event에서만 쓴다 — 현재 mode=${properties.mode.tag} · " +
+                    "되돌리려면 rebuild 키를 지운다($REBUILD_TIMING_KEY=per-request · $REBUILD_BUILD_KEY=full · $REBUILD_MIN_INTERVAL_KEY=0), 또는 seat.seat-map.mode=event(ADR-020 설계-5)"
+            }
+            check(!(r.build == RebuildBuild.PATCH && r.timing == RebuildTiming.PER_REQUEST)) {
+                "$REBUILD_BUILD_KEY=patch는 회차당 재생성이 하나뿐인 $REBUILD_TIMING_KEY=single-flight · background에서만 쓴다 — 현재 per-request · " +
+                    "되돌리려면 $REBUILD_BUILD_KEY=full, 또는 $REBUILD_TIMING_KEY=single-flight(또는 background)(ADR-020 설계-4 · 5)"
+            }
+            check(r.minInterval.isZero || r.timing == RebuildTiming.BACKGROUND) {
+                "$REBUILD_MIN_INTERVAL_KEY(현재 ${r.minInterval})는 $REBUILD_TIMING_KEY=background에서만 쓴다 — 현재 ${r.timing.key} · " +
+                    "되돌리려면 $REBUILD_MIN_INTERVAL_KEY=0(키를 지운다), 또는 $REBUILD_TIMING_KEY=background(ADR-020 설계-3 · 5)"
+            }
+        }
+```
+
+### 배운 것
+
+- 무효화의 항목 지우기가 잠금 밖이면, 신호와 지우기 사이에 막 담긴 지금 상태 맵을 지워 같은 상태로 DB를 한 번 더 읽는다(G2 재현 `expected 2 but was 3`). 루프 1에서 '정확성 무관 · 좁은 틈'으로 후보 처리했다가, 루프 2에서 시험의 확률적 실패와 2단계 지표 부풀림이라는 새 근거로 다시 판정해 고쳤다.
+- 그 수정(조건부 지우기)을 기본 per-request에도 적용하자 R1(기존 지표 분포 불변)을 어겼다(K1). 기본 경로에는 기준 코드를 그대로 두고 합치기 timing에만 적용했다.
+- W 기준 시각은 '재생성 시작'이 아니라 'DB를 읽으러 간 재생성'이어야 한다 — 이미 담긴 맵을 내고 끝난 시도가 W를 앞당겼다(G1 재현 999ms · W 1000ms).
+- patch 가정 2 시험의 간헐 실패(`Array sizes differ 4578 vs 4579`)는 구현 결함이 아니라 시험이 '바이트 같음'을 '안정'으로 본 경쟁이었다(진단 워커 — 3초 뒤 맵 = 전체 읽기 · 늦은 훅 쓰기 실측). 단언을 약화하지 않고 안정 조건(늦은 훅 0 · stale 안 오름)을 기다리게 고쳤다.
+
+### 남은 빚 / 이월
+
+- 긴급 경로가 아니라 빚(DEBT) 없음. 안전선 ② 생략 없음.
+- 남은 것: push · PR(결과 보고 뒤 — 허가 범위 spec §7) · 병합은 따로 확인. 문서(README · NEXT · ADR-020 상태 · 측정 로그)는 docs 커밋에 담는다.
+
+### 확인하지 않은 것과 알아야 할 위험
+
+- 리뷰 루프 3은 새 채택 3이 있는 채로 사용자 결정(user override)으로 닫았다 — 고친 곳(H1~H3)만 표적 재점검했고, 루프 3 수정 뒤 전체 diff를 다시 듀얼 리뷰하지 않았다.
+- ledger 후보 open 3: K4(회차 상태 빼기 경로 · 담긴 맵을 내는 분기의 결정적 시험 없음) · K5(전체 비움이 background 예약을 정리하지 않아 비움 뒤 첫 W 하한 우회 — loadtest 초기화 경로만) · K6(patch bytes 일치를 gzip 바이트로 직접 비교하지 않음).
+- patch: 신호 실패 표시가 회차를 가리지 않는다(실패 한 번 → 모든 회차의 다음 재생성이 full) · 빈 목록 patch도 `seatsIn`을 한 번 부른다(log T03 후보 메모).
+- background: 재생성 스레드가 Error(OOM 등)까지 잡아 warn 로그만 남긴다(`SeatMapView.kt:378-382`) · 무효화가 맵을 지우지 않아 조회된 회차의 맵이 전체 비움 전까지 남는다(log T02 후보 메모). patch는 고치기용 좌석 목록을 함께 담는다 — 1만 석 기준 메모리는 재지 않았다(명세 §10 '측정에서 확인').
+- 재생성 멈춤(DB 무응답 · statement timeout 없음) 때 합류 요청은 제한 없이 기다리고, background 스레드 하나가 잡히면 모든 회차가 낡은 맵을 낸다(E6 — 사용자 결정 재합의 11로 다음 ADR).
+- 성능 효과는 로컬 시험 · 스모크 관측뿐이다. .164 측정(쓰기 속도 계단 · 필요 코어 · 화면 나이)은 2단계 명세 범위다. ADR-019 관측의 선점 성공 · 해제 수도 확인하지 않았다(명세 §0).
+
+### 뺀 것과 다시 더할 조건
+
+- 재생성 멈춤 대응(합류 기다림 제한 시간 · 진행 중 재생성 경과 시간 지표 · 쿼리 제한 시간) — 다음 ADR에서(재합의 11 · ledger E6 user-deferred).
+- background 재생성 스레드 여러 개 — 측정에서 스케줄러 대기(`rebuild.duration` × 회차 수)가 보이면(명세 §10 · `SeatMapView.kt:524-525`).
+- `expiryHint`의 rebuild 키 안내 — 명세 R6가 기동 검사 사슬 밖으로 정했다. 기본값이 아닌 rebuild 키와 sweep 아닌 만료 방식을 함께 띄우는 구성이 실제로 쓰이면(`SeatMapStartupCheck.kt:81-82`).
+- ttl 모드의 만료 동시 미스 합치기 — 이번 범위 밖(명세 §10 · ttl은 후보 밖). ttl이 다시 후보가 되면.
+- 기본값 교체 — 2단계 측정 뒤 별도 작업(명세 §4).
+
+### 더 나은 대안
+
+- 캐시 라이브러리(Caffeine `AsyncLoadingCache` · `refreshAfterWrite`)는 동시 미스 합치기와 뒤에서 갱신을 이미 제공한다 — 이번에는 새 의존성 금지(명세 §4)라 표준 라이브러리로 만들었다. 2단계 뒤 기본값을 바꿀 때 직접 만든 RebuildState의 유지 비용이 크면 검토한다. (참고: 캐시 라이브러리 없이 표준 라이브러리로 만든 것은 명세 §0 · §4의 합의 — 새 의존성 금지. XFetch는 TTL용이라 후보에서 뺐다.)
+
+### 이번 변경의 `단순화:` 주석
+
+`git diff b476c2b84..3143e8a68 | grep 단순화`로 찾은 코드 줄(위치는 3143e8a68 기준 · 모두 새 줄). 같은 grep의 나머지 일치는 docs(log · 명세)의 언급이다.
+
+| 위치 | 내용 요지 |
+|---|---|
+| `main-app/src/main/kotlin/com/jun/labs/seatreservation/service/impl/seatmap/SeatMapView.kt:305-306` | 합류 기다림에 제한 시간이 없다 — 재생성이 멈추면 합류 요청은 제한 없이 기다린다. 고칠 때: 다음 ADR(기다림 제한 시간 · 경과 시간 지표 · 쿼리 제한 시간) |
+| `.../seatmap/SeatMapView.kt:524-525` | 재생성 스레드 하나가 모든 회차를 차례로 돌린다 — 대기가 지표로 보이면 측정 뒤 스레드를 늘린다 |
+| `.../seatmap/SeatMapView.kt:526-527` | 재생성이 멈추면 스레드 하나가 잡혀 모든 회차가 낡은 맵을 내고, 끝나지 않은 재생성은 실패 지표에 드러나지 않는다. 고칠 때: 다음 ADR |
+| (참조) `.../seatmap/SeatMapView.kt:290` | `coalesced` KDoc이 위 305줄 `단순화:`를 가리키는 문장 — 별도 단순화 아님 |
+
+### CS 이슈
+
+- 0건(log에 CS 이슈 후보 기록 없음).
