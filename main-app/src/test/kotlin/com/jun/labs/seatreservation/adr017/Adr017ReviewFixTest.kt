@@ -6,9 +6,11 @@ import com.jun.labs.seatreservation.adr015.P_LOC_BASE
 import com.jun.labs.seatreservation.adr015.P_SCHED_OFF
 import com.jun.labs.seatreservation.service.CompensationMode
 import com.jun.labs.seatreservation.service.CompensationProperties
+import com.jun.labs.seatreservation.service.HoldGroupProperties
 import com.jun.labs.seatreservation.service.PaymentProperties
 import com.jun.labs.seatreservation.service.SeatConfirmProperties
 import com.jun.labs.seatreservation.service.SeatHoldProperties
+import com.jun.labs.seatreservation.service.SeatMapProperties
 import com.jun.labs.seatreservation.service.impl.payment.CompensationScheduling
 import com.jun.labs.seatreservation.support.IntegrationTest
 import com.jun.labs.seatreservation.support.PIN_CLEANUP_OFF
@@ -148,16 +150,16 @@ class Adr017ReviewFixStartupCheckTest {
     @Test
     fun `리스가 PG 시간 상한(2 × (connect + read)) 이하면 기동 거부`() {
         val short = CompensationProperties(mode = CompensationMode.REFUND, worker = CompensationProperties.Worker(lease = Duration.ofSeconds(8)))
-        val e = assertThrows<IllegalStateException> { CompensationScheduling.checkConfig(short, pg, SeatConfirmProperties(), hold) }
+        val e = assertThrows<IllegalStateException> { CompensationScheduling.checkConfig(short, pg, SeatConfirmProperties(), hold, SeatMapProperties(), HoldGroupProperties()) }
         assertTrue(e.message!!.contains("lease"), e.message)
-        assertDoesNotThrow { CompensationScheduling.checkConfig(CompensationProperties(mode = CompensationMode.REFUND), pg, SeatConfirmProperties(), hold) }
+        assertDoesNotThrow { CompensationScheduling.checkConfig(CompensationProperties(mode = CompensationMode.REFUND), pg, SeatConfirmProperties(), hold, SeatMapProperties(), HoldGroupProperties()) }
     }
 
     @Test
     fun `substitute는 판매 마감 판정을 끈 구성에서 기동 거부`() {
         val off = hold.copy(salesClose = SeatHoldProperties.SalesClose(enabled = false))
         val e = assertThrows<IllegalStateException> {
-            CompensationScheduling.checkConfig(CompensationProperties(mode = CompensationMode.SUBSTITUTE), pg, SeatConfirmProperties(), off)
+            CompensationScheduling.checkConfig(CompensationProperties(mode = CompensationMode.SUBSTITUTE), pg, SeatConfirmProperties(), off, SeatMapProperties(), HoldGroupProperties())
         }
         assertTrue(e.message!!.contains("sales-close"), e.message)
     }

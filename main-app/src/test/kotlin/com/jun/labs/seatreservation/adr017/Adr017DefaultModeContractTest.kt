@@ -2,9 +2,11 @@ package com.jun.labs.seatreservation.adr017
 
 import com.jun.labs.seatreservation.service.CompensationMode
 import com.jun.labs.seatreservation.service.CompensationProperties
+import com.jun.labs.seatreservation.service.HoldGroupProperties
 import com.jun.labs.seatreservation.service.PaymentProperties
 import com.jun.labs.seatreservation.service.SeatConfirmProperties
 import com.jun.labs.seatreservation.service.SeatHoldProperties
+import com.jun.labs.seatreservation.service.SeatMapProperties
 import com.jun.labs.seatreservation.service.impl.payment.CompensationScheduling
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertDoesNotThrow
@@ -49,7 +51,7 @@ class Adr017DefaultModeContractTest {
     fun `③ 기본 설정 + PG 주소 없음 — 기동 거부 · mode=none 명시 안내`() {
         assertTrue(noPg.pg.baseUrl.isNullOrBlank(), "전제: PG 주소 없음")
         val e = assertThrows<IllegalStateException> {
-            CompensationScheduling.checkConfig(CompensationProperties(), noPg, SeatConfirmProperties(), hold)
+            CompensationScheduling.checkConfig(CompensationProperties(), noPg, SeatConfirmProperties(), hold, SeatMapProperties(), HoldGroupProperties())
         }
         assertTrue(e.message!!.contains("seat.compensation.mode=none"), "거부 메시지에 none 명시 안내: ${e.message}")
     }
@@ -57,14 +59,14 @@ class Adr017DefaultModeContractTest {
     @Test
     fun `④ 기본 설정 + PG 주소 있음 — 기동 통과`() {
         assertDoesNotThrow {
-            CompensationScheduling.checkConfig(CompensationProperties(), withPg, SeatConfirmProperties(), hold)
+            CompensationScheduling.checkConfig(CompensationProperties(), withPg, SeatConfirmProperties(), hold, SeatMapProperties(), HoldGroupProperties())
         }
     }
 
     @Test
     fun `⑤ mode none 명시 + PG 주소 없음 — 기동 통과`() {
         assertDoesNotThrow {
-            CompensationScheduling.checkConfig(CompensationProperties(mode = CompensationMode.NONE), noPg, SeatConfirmProperties(), hold)
+            CompensationScheduling.checkConfig(CompensationProperties(mode = CompensationMode.NONE), noPg, SeatConfirmProperties(), hold, SeatMapProperties(), HoldGroupProperties())
         }
     }
 }

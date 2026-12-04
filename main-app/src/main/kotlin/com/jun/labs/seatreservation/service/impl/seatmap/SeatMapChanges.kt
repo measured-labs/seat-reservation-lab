@@ -14,7 +14,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * ADR-019 좌석 맵 변경 신호(설계-1 · 3) — 좌석 상태를 쓰는 모든 경로가 방향을 가리지 않고 부른다(목록은 adr019impl 쓰기 지점 감시 테스트가 고정한다).
  * 신호는 **커밋 뒤에만** 간다(트랜잭션 동기화 afterCommit · 트랜잭션 밖이면 부른 자리에서 곧바로) — 롤백된 쓰기는 맵을 바꾸지 않는다.
  * 받는 쪽: event 모드면 그 회차 캐시 무효화(SeatMapView 세대 번호) · 푸시를 켰으면 그 좌석들의 변경 전송(SeatMapPush).
- * 둘 다 아니면(기본 none · ttl · redis) 아무것도 하지 않는다 — 쓰기 경로에 더하는 일은 불 하나 확인이다(redis는 TTL로만 — 설계-4).
+ * 둘 다 아니면(none · ttl · redis — 기본은 event) 아무것도 하지 않는다 — 쓰기 경로에 더하는 일은 불 하나 확인이다(redis는 TTL로만 — 설계-4).
  */
 @Component
 class SeatMapChanges(

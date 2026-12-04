@@ -21,7 +21,7 @@ import java.io.StringReader
  * - gzip을 담았고 요청이 gzip을 받지 않으면 풀어서 JSON(Tomcat도 gzip을 받지 않는 요청은 압축하지 않는다)
  * - identity를 담았으면 JSON — 압축은 서버 응답 압축 설정을 따른다(켜져 있고 요청이 gzip을 받으면 Tomcat이 압축 · 꺼져 있으면 JSON 그대로)
  * Accept 협상은 objects와 같다 — bytes 본문은 Jackson 변환기와 같은 지원 타입의 [SeatMapBodyConverter]가 쓰므로 Spring이 objects와 같은 협상(406 · `+json`
- * Content-Type 선택)을 한다. 맵은 협상 전에 읽는다(objects도 반환값을 쓸 때 협상한다 — 회차 없음 404가 먼저). objects(기본)는 지금 그대로 좌석 목록을 직렬화한다.
+ * Content-Type 선택)을 한다. 맵은 협상 전에 읽는다(objects도 반환값을 쓸 때 협상한다 — 회차 없음 404가 먼저). objects(기본 아님 — 기본은 bytes)는 지금 그대로 좌석 목록을 직렬화한다.
  */
 @RestController
 // F(reconciler 프로필 — 대조 전용 프로세스)는 업무 요청을 받지 않는다(코드 루프 1 L1-5)

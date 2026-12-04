@@ -69,19 +69,19 @@ class HoldStrategyMigrationGate {
         fun reaches(version: String) = target == null || target == MigrationVersion.LATEST || (target.version != null && target.isAtLeast(version))
         // ADR-019 S5: 좌석 맵 event · 푸시 + sweep 밖 만료 방식 — 맨 앞(만료 방식을 바꾼 기동이 확정 모드 등 다른 검사에 먼저 걸려 좌석 맵 안내 없이 거부되지 않게).
         // 같은 검사를 SeatMapStartupCheck(@PostConstruct)가 한 번 더 한다(Flyway가 꺼진 구성). reconciler 프로필은 그 빈이 없으니 여기서도 건너뛴다
-        if (RECONCILER_PROFILE !in environment.activeProfiles) SeatMapStartupCheck.checkConfig(seatMap, properties)
+        if (RECONCILER_PROFILE !in environment.activeProfiles) SeatMapStartupCheck.checkConfig(seatMap, properties, confirm, compensation, holdGroup)
         // ADR-018 설계-7 · 기본 켬(§결정 2026-11-21): 묶음 설정 검사(확정 · 보상 모드)와 V16 계획 검사(target)를 관문 맨 앞에서 — 키 없이 띄운 기동이
         // 다른 검사(보상 · ADR-015 확정 · V15 계획)에 먼저 걸려 seat.hold-group.enabled=false 안내 없이 거부되지 않게(첫 거부에 끄기 안내 — 보상 none 안내도 그 메시지에 함께).
         // 같은 검사를 HoldGroupStartupCheck(@PostConstruct · run)가 한 번 더 한다(Flyway가 꺼진 구성 — 그 경로는 다른 @PostConstruct 검사와의 순서를 정하지 않는다).
         // reconciler 프로필은 HoldGroupStartupCheck가 없으니(업무 요청을 받지 않음) 여기서도 건너뛴다
         if (RECONCILER_PROFILE !in environment.activeProfiles) {
-            HoldGroupStartupCheck.checkConfig(holdGroup, confirm, compensation)
+            HoldGroupStartupCheck.checkConfig(holdGroup, confirm, compensation, properties, seatMap)
             HoldGroupStartupCheck.checkPlan(holdGroup, reachesV16 = reaches(HoldGroupStartupCheck.HOLD_GROUP_VERSION))
         }
-        HoldStrategyStartupCheck.checkConfig(properties, environment, confirm)
+        HoldStrategyStartupCheck.checkConfig(properties, environment, confirm, seatMap, compensation, holdGroup)
         // ADR-017 §결정(기본 refund): 보상 설정 검사(PG 주소 · 확정 모드 — 설정만 본다)도 migrate 앞 — PG 주소 없는 기본 기동이 V15 등을 적용한 뒤 거부되지 않게.
         // 같은 검사를 CompensationScheduling(@PostConstruct)이 한 번 더 한다(Flyway가 꺼진 구성). reconciler 프로필은 그 빈이 없으니 여기서도 건너뛴다
-        if (RECONCILER_PROFILE !in environment.activeProfiles) CompensationScheduling.checkConfig(compensation, payment, confirm, properties)
+        if (RECONCILER_PROFILE !in environment.activeProfiles) CompensationScheduling.checkConfig(compensation, payment, confirm, properties, seatMap, holdGroup)
         // ADR-015 §설계-5 규칙 6(③ V14 짝 — 내다본 스키마: 이미 적용된 트리거 + 위치가 더할 트리거) · 규칙 7(T2 — 새 모드는 V13까지 닿아야 한다). Flyway 검증·migrate 앞
         val v14Predicted = HoldStrategyStartupCheck.confirmVersionTriggerExists(JdbcTemplate(config.dataSource)) ||
             (config.locations.any { it.path == HoldStrategyStartupCheck.LOCATION_V14 } && reaches("14"))
@@ -146,11 +146,15 @@ class HoldStrategyStartupCheck(
     private val environment: Environment? = null,
     /** ADR-015 확정 손잡이. 직접 생성(테스트)할 때 없으면 기본값(conditional-extend — ADR-016 §결정 · 그 전 conditional — ADR-015 §결정) */
     private val confirm: SeatConfirmProperties = SeatConfirmProperties(),
+    /** 아래 셋은 규칙 1 · lazy 정리 검사 거부 메시지의 공통 안내([SeatMapStartupCheck.expiryHint])에만 쓴다. 직접 생성(테스트)할 때 없으면 기본값 */
+    private val seatMap: SeatMapProperties = SeatMapProperties(),
+    private val compensation: CompensationProperties = CompensationProperties(),
+    private val holdGroup: HoldGroupProperties = HoldGroupProperties(),
 ) : ApplicationRunner {
 
     /** 설정 검사([checkConfig] — Flyway 앞에서 이미 돌았어도 다시: Flyway가 꺼진 구성·직접 생성 테스트에서 빠지지 않게) → DB 상태가 필요한 검사 */
     override fun run(args: ApplicationArguments) {
-        checkConfig(properties, environment, confirm)
+        checkConfig(properties, environment, confirm, seatMap, compensation, holdGroup)
         expirySchedulerOffWarning(properties, environment)?.let { log.warn(it) }
         val strategy = properties.strategy
         val uniqueIndex = jdbc.queryForObject(
@@ -243,15 +247,35 @@ class HoldStrategyStartupCheck(
          * 설정(바인딩된 속성 · 활성 프로필)만으로 판정되는 기동 검사 — DB를 보지 않는다. Flyway 마이그레이션 앞([HoldStrategyMigrationGate])과
          * [run] 첫머리에서 부른다(같은 검사 · 결정적이라 두 번 불러도 결과가 같다).
          * @param environment 프로필·만료 스케줄러 키 확인용 — null이면 프로필 없음·스케줄러 켬으로 본다(직접 생성 테스트)
+         * @param seatMap [compensation] · [holdGroup]과 함께 규칙 1 · lazy 정리 검사 거부 메시지의 공통 안내([SeatMapStartupCheck.expiryHint])에만 쓴다(판정은 보지 않는다 · reconciler 프로필이면 안내를 붙이지 않는다) — 직접 호출 테스트는 기본값
          */
-        fun checkConfig(properties: SeatHoldProperties, environment: Environment?, confirm: SeatConfirmProperties = SeatConfirmProperties()) {
+        fun checkConfig(
+            properties: SeatHoldProperties,
+            environment: Environment?,
+            confirm: SeatConfirmProperties = SeatConfirmProperties(),
+            seatMap: SeatMapProperties = SeatMapProperties(),
+            compensation: CompensationProperties = CompensationProperties(),
+            holdGroup: HoldGroupProperties = HoldGroupProperties(),
+        ) {
+            // 공통 안내는 업무 프로필에서만 붙인다 — reconciler 프로필은 좌석 맵 · 묶음 · 보상 검사가 돌지 않고 lazy 정리 규칙도 걸지 않으므로
+            // 그 키들을 안내하면 따를 이유가 없는 키를 시키게 된다(빈 안내)
+            val reconciler = environment?.activeProfiles?.contains(RECONCILER_PROFILE) == true
+            fun expiryHint(except: Set<String>) =
+                if (reconciler) "" else SeatMapStartupCheck.expiryHint(seatMap, properties, confirm, compensation, holdGroup, except = except)
             // ADR-015 확정 손잡이 규칙이 먼저 — 새 모드의 조합 위반은 다른 검사 문구보다 앞서 seat.confirm.* 키로 알린다(T3)
-            checkConfirmConfig(properties, environment, confirm)
+            // 규칙 1 거부 메시지는 확정 current · 묶음 끄기를 이미 안내한다 — 공통 안내에서는 그 둘을 뺀다
+            checkConfirmConfig(
+                properties, environment, confirm,
+                expiryHint(setOf(SeatMapStartupCheck.CONFIRM_MODE_KEY, HoldGroupStartupCheck.ENABLED_KEY)),
+            )
             val strategy = properties.strategy
             check(properties.limitStrategy == UserLimitStrategyType.NONE || strategy == HoldStrategyType.PESSIMISTIC_NOWAIT) {
                 "매수 방식 ${properties.limitStrategy}는 좌석 전략 PESSIMISTIC_NOWAIT에서만 쓴다(현재 $strategy) — 락 순서·격리 수준 설정이 이 조합을 전제한다"
             }
-            checkExpiryModeConfig(properties, environment)
+            checkExpiryModeConfig(
+                properties, environment,
+                expiryHint(setOf(SeatMapStartupCheck.CLEANUP_MODE_KEY)),
+            )
             checkCounterDriftConfig(properties, environment)
         }
 
@@ -260,8 +284,9 @@ class HoldStrategyStartupCheck(
          * 좌석 3b가 아니면 '홀드를 만들거나 RESERVED로 바꾸는 경로가 좌석 행 잠금을 먼저 쥔다'(§설계-4 (가)의 전제)가 깨지고,
          * counter-trigger는 V8 트리거의 홀드 DELETE −1이 회수 H5의 앱 감소와 겹치며, 선조회가 없는 방식은 H1의 자리가 없다.
          * 측정 주입(inject-app)도 거부한다(Q13) — 주입의 expiry 경로가 A의 감소(ExpiryCounters.decrement) 안에만 있다.
+         * @param expiryHint lazy 정리 검사 거부 메시지에 붙이는 공통 안내([SeatMapStartupCheck.expiryHint])
          */
-        private fun checkExpiryModeConfig(properties: SeatHoldProperties, environment: Environment?) {
+        private fun checkExpiryModeConfig(properties: SeatHoldProperties, environment: Environment?, expiryHint: String) {
             val mode = properties.expiryMode
             check(properties.expiryBatchSize > 0) { "seat.hold.expiry-batch-size는 1 이상이어야 한다(현재 ${properties.expiryBatchSize})" }
             check(properties.expiryMaxChunksPerTick > 0) {
@@ -285,15 +310,17 @@ class HoldStrategyStartupCheck(
             val cleanup = properties.counterDrift.cleanup.mode
             check(f || mode != ExpiryMode.LAZY || cleanup == CleanupMode.SCHEDULE) {
                 "만료 방식 lazy(seat.hold.expiry-mode)는 주기 배치가 없어 마감 회차의 만료 홀드를 정리 ①만 지운다 — 현재 cleanup.mode=$cleanup. " +
-                    "seat.hold.counter-drift.cleanup.mode=schedule로 두거나 seat.hold.expiry-mode=lazy-sweep·derived·sweep으로 띄워라(ADR-014 §설계-3.4 · 코드 리뷰 CR14-1)"
+                    "seat.hold.counter-drift.cleanup.mode=schedule로 두거나 seat.hold.expiry-mode=lazy-sweep·derived·sweep으로 띄워라(ADR-014 §설계-3.4 · 코드 리뷰 CR14-1)" +
+                    expiryHint
             }
         }
 
         /**
          * ADR-015 §설계-5 규칙 1~5 + §설계-10 T1 · T8 — 설정(바인딩 값 · 프로필)만으로 판정. 손잡이를 주지 않으면 기본 conditional-extend(ADR-016 §결정 · 그 전 conditional — ADR-015 §결정)라 규칙 1 · 2 · 4 · 5를 받는다 — current를 명시하면(지연 0 · 키 false) 통과한다.
          * 거부는 [IllegalStateException] · 메시지에 위반한 키 이름(T3).
+         * @param expiryHint 규칙 1(sweep 아닌 만료 방식) 거부 메시지에 붙이는 공통 안내([SeatMapStartupCheck.expiryHint])
          */
-        private fun checkConfirmConfig(properties: SeatHoldProperties, environment: Environment?, confirm: SeatConfirmProperties) {
+        private fun checkConfirmConfig(properties: SeatHoldProperties, environment: Environment?, confirm: SeatConfirmProperties, expiryHint: String) {
             val mode = confirm.mode
             val profiles = environment?.activeProfiles.orEmpty().toSet()
             val loadtest = LOADTEST_PROFILE in profiles
@@ -331,7 +358,8 @@ class HoldStrategyStartupCheck(
             // 규칙 1: B·C·D는 확정 첫머리에서 LazyConfirmProcess로 가므로 손잡이가 조용히 무시된다
             check(properties.expiryMode == ExpiryMode.SWEEP) {
                 "$key 는 seat.hold.expiry-mode=sweep(A)에서만 쓴다 — 현재 ${properties.expiryMode}(B·C·D 확정은 ADR-014 최소 가드 그대로). " +
-                    "seat.hold.expiry-mode=sweep으로 두거나 seat.confirm.mode=current로 띄워라${HoldGroupStartupCheck.CURRENT_HINT}(ADR-015 §설계-5 규칙 1)"
+                    "seat.hold.expiry-mode=sweep으로 두거나 seat.confirm.mode=current로 띄워라${HoldGroupStartupCheck.CURRENT_HINT}(ADR-015 §설계-5 규칙 1)" +
+                    expiryHint
             }
             // 규칙 2: 새 모드의 정합 논리는 좌석 3b(선점 NOWAIT) · 매수 counter-upsert-precheck(쿼터 행 → 홀드 → 좌석 잠금 순서) 위에 선다
             check(properties.strategy == HoldStrategyType.PESSIMISTIC_NOWAIT && properties.limitStrategy == COUNTER_UPSERT_PRECHECK) {

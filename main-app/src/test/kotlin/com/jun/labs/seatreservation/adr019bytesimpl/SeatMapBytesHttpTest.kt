@@ -192,7 +192,7 @@ class SeatMapBytesEventCompressionOffTest : SeatMapBytesHttpCases(gzipFrom = 0)
 @TestPropertySource(properties = [MAP_TTL, FORM_OBJECTS, COMPRESSION_ON])
 class SeatMapObjectsTtlCompressionOnTest : SeatMapBytesHttpCases(gzipFrom = 0)
 
-/** 비교 기준 — objects(기본 키 없음) · ttl · 응답 압축 끔 — 압축하지 않는다 */
+/** 비교 기준 — objects(키를 주지 않음 — 'test' 프로필 값 objects · 운영 기본은 bytes) · ttl · 응답 압축 끔 — 압축하지 않는다 */
 @TestPropertySource(properties = [MAP_TTL, COMPRESSION_OFF])
 class SeatMapObjectsTtlCompressionOffTest : SeatMapBytesHttpCases(gzipFrom = null)
 

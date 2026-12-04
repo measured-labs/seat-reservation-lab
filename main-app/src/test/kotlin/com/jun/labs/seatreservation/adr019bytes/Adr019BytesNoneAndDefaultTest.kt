@@ -89,7 +89,7 @@ abstract class Adr019BytesNoneBase : Adr019BytesBase() {
 }
 
 /*
- * §1 기본 = objects — `seat.seat-map.cache-form`을 주지 않은 ttl 컨텍스트(응답 압축 끔)는 1단계 그대로:
+ * §1 `seat.seat-map.cache-form`을 주지 않은 ttl 컨텍스트(응답 압축 끔)는 1단계 그대로 objects — 'test' 프로필의 objects(코드 · application.yml 기본은 bytes — 기본값 교체 2026-12-03):
  * Accept-Encoding: gzip을 보내도 앱이 gzip 바이트를 내지 않고(압축 끔이라 서블릿 컨테이너도 압축하지 않음) objects 응답과 같은 바이트.
  */
 @SpringBootTest(
@@ -104,6 +104,7 @@ class Adr019BytesDefaultObjectsTest : Adr019BytesBase() {
 
     @Test
     fun `§1 기본 objects — 키 없음은 objects(gzip 요청에도 압축 없는 objects 바이트 · 캐시는 1단계 그대로)`() {
+        // '기본'은 이제 'test' 프로필 값이다 — 키 없음은 application-test.yml의 cache-form: objects를 본다(코드 · application.yml 기본 bytes가 아님 · 기본값 교체 2026-12-03 재합의 5)
         repeat(30) { seat() }
         val db0 = requests("db")
         val c0 = requests("cache")
