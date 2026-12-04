@@ -77,7 +77,8 @@ class SeatMapRebuildCountTest : SeatMapImplBase() {
     }
 
     @Test
-    fun `무효화의 지우기 — 신호와 지우기 사이에 새 세대로 담긴 맵은 지우지 않는다(같은 상태로 두 번 읽지 않는다)`() {
+    fun `무효화의 지우기 — single-flight는 신호와 지우기 사이에 새 세대로 담긴 맵을 지우지 않는다 · per-request는 기준 코드대로 지운다`() {
+        // single-flight: 같은 상태로 두 번 읽지 않는다(DB 읽기 2) · per-request(기본 — R1 불변): 기준 코드처럼 무조건 지워 다음 조회가 다시 읽는다(DB 읽기 3)
         seats(2)
         for (timing in listOf(RebuildTiming.PER_REQUEST, RebuildTiming.SINGLE_FLIGHT)) {
             val v = view(timing, SimpleMeterRegistry())
@@ -96,7 +97,11 @@ class SeatMapRebuildCountTest : SeatMapImplBase() {
                 inv.join()
                 assertEquals(null, inv.failure, "$timing: ${inv.failure}")
                 v.body(s)
-                assertEquals(2L, reads.get(), "$timing: 새 세대로 담긴 맵을 늦은 지우기가 지우지 않았다 — 같은 상태로 다시 읽지 않는다")
+                if (timing == RebuildTiming.SINGLE_FLIGHT) {
+                    assertEquals(2L, reads.get(), "$timing: 새 세대로 담긴 맵을 늦은 지우기가 지우지 않았다 — 같은 상태로 다시 읽지 않는다")
+                } else {
+                    assertEquals(3L, reads.get(), "$timing: 기준 코드대로 늦은 지우기가 맵을 지워 다음 조회가 다시 읽었다(R1 — 기본값 동작 불변)")
+                }
             } finally {
                 SeatMapTestHooks.afterSignal = null
                 go.countDown()

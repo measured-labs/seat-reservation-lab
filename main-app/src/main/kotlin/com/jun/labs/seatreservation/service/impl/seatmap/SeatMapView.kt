@@ -160,7 +160,8 @@ class SeatMapView(
         query.seatsIn(scheduleId, seatIds).map { SeatMapChange(it.seatId, it.status == SeatStatus.AVAILABLE) }
 
     /**
-     * event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 지금 상태보다 오래된 항목을 지운다(그 사이 지금 상태로 담긴 맵은 둔다).
+     * event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 항목을 지운다. per-request(기본)는 기준 코드 그대로 무조건 지운다(R1).
+     * single-flight는 지금 상태보다 오래된 항목만 지운다(신호와 지우기 사이에 지금 상태로 담긴 맵은 둔다).
      * background는 항목을 지우지 않는다 — 세대가 오른 것으로 낡음이 표시되고, 같은 잠금 아래 재생성을 예약한다([RebuildState.signal]).
      * [seatIds] = 이 쓰기가 바꾼 좌석 — patch면 같은 잠금 아래 고칠 목록에 더한다. null(좌석을 모름)이면 patch의 다음 재생성은 전체 읽기다.
      */
@@ -170,7 +171,12 @@ class SeatMapView(
         }
         if (background != null) return
         SeatMapTestHooks.afterSignal?.invoke(scheduleId)
-        // 지금 상태보다 오래된 항목만 지운다 — 신호와 지우기 사이에 지금 상태로 담긴 맵(그 사이 재생성)을 지우면 같은 상태로 DB를 다시 읽는다(명세 §8 재생성 수)
+        if (!coalesces) {
+            localSeats.remove(scheduleId)
+            localBodies.remove(scheduleId)
+            return
+        }
+        // single-flight — 지금 상태보다 오래된 항목만 지운다. 신호와 지우기 사이에 지금 상태로 담긴 맵(그 사이 재생성)을 지우면 같은 상태로 DB를 다시 읽는다(명세 §8 재생성 수)
         val now = stamp(scheduleId)
         localSeats.computeIfPresent(scheduleId) { _, c -> c.takeIf { it.stamp == now } }
         localBodies.computeIfPresent(scheduleId) { _, c -> c.takeIf { it.stamp == now } }
@@ -246,7 +252,6 @@ class SeatMapView(
         }
         val changed = taken?.seats.orEmpty()
         val base = taken?.base?.takeIf { b -> changed.all { id -> b.binarySearchBy(id) { it.seatId } >= 0 } }
-        SeatMapTestHooks.beforeRebuild?.invoke(scheduleId)
         (if (base != null) m.patch!! else m.full).increment()
         val sample = io.micrometer.core.instrument.Timer.start(meters)
         try {
@@ -456,7 +461,9 @@ class SeatMapView(
          * DB를 읽지 않았으므로 W 기준이 아니다. 진행 중인 재생성이 있는 동안에는 예약하지 않으므로([scheduleIfStale]) 시작과 이 기록 사이에 이 값을 읽는 곳이 없다
          */
         @Synchronized fun readStarted() {
-            lastStart = System.nanoTime()
+            val now = System.nanoTime()
+            lastStart = now
+            SeatMapTestHooks.readStarted?.invoke(scheduleId, now)
         }
 
         /** 낡은 맵을 낸 조회 — 예약도 진행 중인 재생성도 없으면(재생성 실패 · 스케줄러 거부 뒤) 다시 예약한다. 평소에는 잠그지 않고 돌아간다 */

@@ -246,16 +246,13 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
     @Test
     fun `W 반영 주기 — 쓰기가 W보다 짧은 간격으로 계속되는 동안에도 재생성이 돌고(무효화가 예약을 뒤로 미루지 않는다) 재생성 시작 간격은 W 이상이다`() {
         // 명세 R4 예약 시각 = max(지금, 마지막 재생성 시작 + W) — 무효화마다 '지금 + W'로 다시 미루면(debounce) 쓰기가 계속되는 동안 재생성이 돌지 않는다.
-        // 시간 상한은 단언하지 않는다(실행 환경에 기댄다 — 출력만) · 재생성 시작 = DB를 읽기 시작하기 직전(beforeRebuild)
+        // 시간 상한은 단언하지 않는다(실행 환경에 기댄다 — 출력만) · 재생성 시작 = W 기준으로 기록한 그 값(readStarted 훅 — 같은 잠금 안 · 같은 값이라 실행 지연이 끼지 않는다)
         val ids = seats(40)
         val w = Duration.ofMillis(300)
-        // 훅 시각은 W 기준(마지막 재생성 시작 — RebuildState.readStarted)을 기록한 조금 뒤다(보통 마이크로초 · GC 멈춤이 끼면 더) — 그 차이만 허용한다.
-        // 무효화가 W를 무시하면 간격은 쓰기 간격(≈ 50ms)이라 이 허용으로 가려지지 않는다
-        val hookSlack = Duration.ofMillis(10)
         val v = view(w, SimpleMeterRegistry())
         try {
             val reads = CopyOnWriteArrayList<Long>()
-            SeatMapTestHooks.beforeRebuild = { id -> if (id == s) reads += System.nanoTime() }
+            SeatMapTestHooks.readStarted = { id, nanos -> if (id == s) reads += nanos }
             v.availability() // 맵 담기(첫 재생성)
             val first = ids[0]
             setHeld(first); v.invalidate(s)
@@ -274,11 +271,11 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
             println("ADR-020 W 반영 주기: W ${w.toMillis()}ms · 쓰기 ${i}번(50ms 간격) · 쓰기 도중 재생성 $during · 시작 간격 ${gaps.map { "%.1f".format(it) }}ms · 첫 쓰기 반영 ${seenAt?.let { (it - firstWrite) / 1_000_000 }}ms")
             assertTrue(during >= 1, "쓰기가 계속되는 동안 재생성 $during ≥ 1(무효화가 예약을 미루면 쓰기가 멈출 때까지 0)")
             reads.zipWithNext().forEach { (x, y) ->
-                assertTrue(y - x >= (w - hookSlack).toNanos(), "재생성 시작 간격 ${(y - x) / 1_000_000.0}ms ≥ W ${w.toMillis()}ms(마지막 재생성 시작 + W 전에 시작하지 않는다)")
+                assertTrue(y - x >= w.toNanos(), "재생성 시작 간격 ${(y - x) / 1_000_000.0}ms ≥ W ${w.toMillis()}ms(마지막 재생성 시작 + W 전에 시작하지 않는다)")
             }
             assertTrue(seenAt != null, "쓰기 도중 조회가 첫 쓰기 반영을 보았다(무효화가 예약을 계속 미루지 않았다)")
         } finally {
-            SeatMapTestHooks.beforeRebuild = null
+            SeatMapTestHooks.readStarted = null
             v.shutdown()
         }
     }
@@ -291,7 +288,7 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
         val v = view(w, SimpleMeterRegistry())
         try {
             val starts = CopyOnWriteArrayList<Long>()
-            SeatMapTestHooks.beforeRebuild = { id -> if (id == s) starts += System.nanoTime() }
+            SeatMapTestHooks.readStarted = { id, nanos -> if (id == s) starts += nanos }
             val lateMissed = CountDownLatch(1)
             val lateGo = CountDownLatch(1)
             SeatMapTestHooks.afterMiss = { id ->
@@ -302,18 +299,18 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
             assertEquals(mapOf(a to true), v.availability(), "첫 조회가 재생성해 담는다")
             assertEquals(1, starts.size)
             Thread.sleep(w.toMillis() + 200) // 첫 재생성 시작 + W가 지났다
+            val lateReleased = System.nanoTime() // 늦은 시도(캐시 적중으로 끝남)의 시작은 이 뒤다
             lateGo.countDown()
             assertEquals(mapOf(a to true), late.join().result, "늦은 조회는 이미 담긴 같은 상태의 맵을 낸다(${late.failure})")
             assertEquals(1, starts.size, "늦은 조회는 DB를 읽지 않았다")
             setHeld(a)
-            val signaled = System.nanoTime()
             v.invalidate(s)
             assertTrueWithin("무효화가 재생성을 예약해 돈다", 5_000) { starts.size >= 2 }
-            val waited = (starts[1] - signaled) / 1_000_000
-            assertTrue(waited < w.toMillis() / 2, "마지막 재생성 시작 + W가 이미 지났다 — 곧바로 재생성한다(${waited}ms · W ${w.toMillis()}ms)")
+            // 늦은 시도를 W 기준으로 삼으면 다음 재생성은 그 시작 + W(≥ lateReleased + W)까지 미뤄진다 — 그보다 앞이면 W 기준은 첫 재생성(이미 지남)이다
+            assertTrue(starts[1] < lateReleased + w.toNanos(), "다음 재생성 시작이 캐시 적중으로 끝난 시도 + W보다 앞이다 — 그 시도는 W 기준이 아니다(${(starts[1] - lateReleased) / 1_000_000}ms · W ${w.toMillis()}ms)")
             assertTrueWithin("새 맵") { v.availability() == mapOf(a to false) }
         } finally {
-            SeatMapTestHooks.beforeRebuild = null
+            SeatMapTestHooks.readStarted = null
             SeatMapTestHooks.afterMiss = null
             v.shutdown()
         }
