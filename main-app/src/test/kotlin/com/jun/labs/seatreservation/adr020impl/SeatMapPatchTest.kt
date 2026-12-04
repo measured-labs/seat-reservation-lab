@@ -59,6 +59,26 @@ class SeatMapPatchTest : SeatMapImplBase() {
 
     private fun assertMatchesFullRead(v: SeatMapView, why: String) = assertContentEquals(v.fullRead(), v.json(), "$why — patch 맵이 전체 읽기와 다르다")
 
+    /**
+     * 안정될 때까지 기다린다 — 조회가 낡은 맵을 내지 않았고(background: `seat.seatmap.stale`이 그 조회에서 오르지 않음 = 담긴 맵의 세대가 지금 세대 —
+     * 남은 재생성이 없고 그 맵을 담은 재생성은 이미 셌다 · single-flight는 늘 지금 세대) 그 맵이 전체 읽기와 같을 때. 바이트가 같다는 것만으로는 안정이 아니다:
+     * 마지막 쓰기가 같은 값을 다시 쓴 것이면 바이트는 같아도 그 신호의 재생성이 아직 예약 · 진행 중일 수 있다(그 뒤 지표 · 맵이 바뀐다).
+     */
+    private fun awaitSettled(v: SeatMapView, registry: SimpleMeterRegistry, why: String) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (true) {
+            val stale = registry.stale()
+            val served = v.json()
+            if (registry.stale() == stale && served.contentEquals(v.fullRead())) return
+            if (System.nanoTime() > until) {
+                assertMatchesFullRead(v, why)
+                throw AssertionError("$why — 10초 안에 낡지 않은 맵이 되지 않았다(맵은 전체 읽기와 같지만 세대가 낡았다)")
+            }
+            Thread.sleep(20)
+        }
+    }
+    private fun SimpleMeterRegistry.stale() = find(M_STALE).counter()?.count() ?: 0.0
+
     private fun awaitMatchesFullRead(v: SeatMapView, why: String) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!v.json().contentEquals(v.fullRead())) {
@@ -79,15 +99,24 @@ class SeatMapPatchTest : SeatMapImplBase() {
             val registry = SimpleMeterRegistry()
             val v = view(timing, form, registry)
             val writing = AtomicBoolean(true)
+            /** 재생성 도중 쓰기 훅 안에 있는 수 — [writing]을 보기 전에 올린다(내린 뒤 0이면 그 뒤 훅은 모두 writing=false를 본다) */
+            val inHook = AtomicInteger()
             val pool = Executors.newFixedThreadPool(5)
             try {
                 v.json() // 기준 맵(전체 읽기)
                 val inRebuild = Random(seed)
                 // 재생성 도중 쓰기 — DB를 읽은 뒤 · 담기 전에 다른 좌석(때로 같은 좌석)을 바꾸고 신호한다
                 SeatMapTestHooks.afterDbRead = { id ->
-                    if (id == s && writing.get()) {
-                        val pick = synchronized(ids) { if (inRebuild.nextInt(3) == 0) ids[inRebuild.nextInt(ids.size)] to inRebuild.nextInt(3) else null }
-                        pick?.let { (seat, st) -> write(v, seat, listOf("AVAILABLE", "HELD", "RESERVED")[st]) }
+                    if (id == s) {
+                        inHook.incrementAndGet()
+                        try {
+                            if (writing.get()) {
+                                val pick = synchronized(ids) { if (inRebuild.nextInt(3) == 0) ids[inRebuild.nextInt(ids.size)] to inRebuild.nextInt(3) else null }
+                                pick?.let { (seat, st) -> write(v, seat, listOf("AVAILABLE", "HELD", "RESERVED")[st]) }
+                            }
+                        } finally {
+                            inHook.decrementAndGet()
+                        }
                     }
                 }
                 val readers = (0 until 2).map { pool.submit { while (writing.get()) v.json() } }
@@ -117,13 +146,19 @@ class SeatMapPatchTest : SeatMapImplBase() {
                 writers.forEach { it.get(60, TimeUnit.SECONDS) }
                 writing.set(false)
                 readers.forEach { it.get(60, TimeUnit.SECONDS) }
+                // writing=true를 이미 본 훅(background면 스케줄러 스레드)의 쓰기가 끝나기 전에 안정을 판정하면, 판정 뒤 그 쓰기가 맵을 다시 낡게 한다
+                val hooksUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (inHook.get() > 0) {
+                    check(System.nanoTime() < hooksUntil) { "가정 2 round $round — 재생성 도중 쓰기 훅이 10초 안에 끝나지 않았다" }
+                    Thread.sleep(5)
+                }
                 SeatMapTestHooks.afterDbRead = null
-                awaitMatchesFullRead(v, "가정 2 round $round seed $seed ($timing · $form)")
+                awaitSettled(v, registry, "가정 2 round $round seed $seed ($timing · $form)")
                 assertMatchesFullRead(v, "가정 2 round $round — 다시 읽어도 같다")
                 // 안정된 맵을 기준으로 한 번 더 patch — 사슬의 끝이 맞다
                 val p = registry.rebuilds("patch")
                 write(v, ids[round % ids.size], "HELD")
-                awaitMatchesFullRead(v, "가정 2 round $round — 안정 뒤 한 번 더 쓰기")
+                awaitSettled(v, registry, "가정 2 round $round — 안정 뒤 한 번 더 쓰기")
                 assertEquals(p + 1, registry.rebuilds("patch"), "안정 뒤 쓰기 하나는 patch 하나")
                 patches += registry.rebuilds("patch")
                 fulls += registry.rebuilds("full")

@@ -22,7 +22,8 @@ import kotlin.test.assertTrue
 /**
  * ADR-020 가정 1(명세 §8) 실증 — 같은 앱 · 같은 부하(동시 조회 + 선점 · 해제)에서 per-request와 single-flight의 재생성 수를 견준다.
  * 두 방식을 같은 컨텍스트에서 함께 돌리려고 SeatMapView를 둘 따로 만들고(각자 지표 레지스트리), 쓰기마다 두 뷰를 모두 무효화한다(커밋 뒤 — 앱의 신호와 같은 순서).
- * 단언: single-flight 재생성 ≤ 무효화 수 + 1(상태가 바뀐 수 + 처음) · per-request ≥ single-flight. 수는 표준 출력에 남긴다.
+ * 단언: single-flight 재생성 ≤ 무효화 수 + 1(상태가 바뀐 수 + 처음) · per-request ≥ 2 × single-flight(가정 1 — 차이가 분명해야 한다. 같거나 비슷하면 실패해
+ * 보고한다 — 명세 §8). 수는 표준 출력에 남긴다.
  */
 @TestPropertySource(properties = [MAP_EVENT])
 class SeatMapRebuildCountTest : SeatMapImplBase() {
@@ -69,6 +70,6 @@ class SeatMapRebuildCountTest : SeatMapImplBase() {
         val joined = singleFlightMeters.find(M_JOINED).counter()!!.count()
         println("ADR-020 가정 1: 무효화 $invalidations · 조회 ${reads.get()} · 재생성 per-request ${pr.toLong()} · single-flight ${sf.toLong()}(합류 ${joined.toLong()})")
         assertTrue(sf <= invalidations + 1, "single-flight 재생성($sf) ≤ 무효화($invalidations) + 1")
-        assertTrue(pr >= sf, "per-request($pr) ≥ single-flight($sf)")
+        assertTrue(pr >= 2 * sf, "per-request($pr) ≥ 2 × single-flight($sf) — 차이가 없으면 가정 1이 깨진 것(보고)")
     }
 }

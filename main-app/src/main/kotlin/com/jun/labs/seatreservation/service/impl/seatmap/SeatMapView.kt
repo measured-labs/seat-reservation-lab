@@ -79,8 +79,8 @@ data class SeatMapChange(val seatId: Long, val available: Boolean)
  *   지금까지의 신호를 모두 덮는다. 전체 읽기로 돌아가는 경우: 기준 맵이 없음 · 기준 맵이 다른 epoch(전체 비움 뒤) · 그 맵 뒤 신호 전달 실패([signalFailed]) ·
  *   좌석을 모르는 무효화 · 맵에 없는 좌석의 신호. 맵에서 사라진 좌석(그 회차에서 다시 읽히지 않음)은 뺀다 — 전체 읽기와 같게.
  *   patch면 bytes 형태에서도 기준 맵의 좌석 목록을 회차 상태에 함께 둔다('형태 하나만 담는다'의 예외 — 명세 §10).
- * 재생성 지표(event에서만 — [RebuildMeters]): 재생성 수 · 시간 · 합류 · 실패. 합류한 요청의 응답은 `seat.seatmap.requests` source=db로도 센다(캐시가 아니라 방금 읽은 맵 —
- * DB 읽기 수는 재생성 수 지표가 센다).
+ * 재생성 지표(event에서만 — [RebuildMeters]): 재생성 수 · 시간 · 합류 · 실패. `seat.seatmap.requests` source=db는 자기가 재생성한(DB를 읽은) 요청만 센다 —
+ * 합류한 요청의 응답은 source=cache다(ADR-019 계약 '캐시에서 답하면 cache, DB를 읽었으면 db'). 합류 수는 `seat.seatmap.rebuild.joined`가 따로 센다.
  */
 @Component
 class SeatMapView(
@@ -277,7 +277,7 @@ class SeatMapView(
      * 진행 중인 재생성이 없으면 지금 상태를 기록하고 이 요청이 재생성한다. 있으면 그 재생성이 기록한 상태가 [before]와 같거나 뒤일 때만 합류하고(결과 · 실패를 함께 받는다),
      * 앞이면(이 조회 전에 커밋 · 무효화된 쓰기를 못 봤을 수 있다) 그 재생성이 끝나기를 기다린 뒤(그 성공 · 실패는 이 요청 몫이 아니다) 처음부터 다시 본다 —
      * 다시 볼 때 도는 재생성은 옛 재생성이 끝난 뒤 시작했으므로 늘 [before] 뒤 상태라, 기다림은 많아야 두 번이다.
-     * 재생성은 끝나면(성공 · 실패 · Error 모두) 먼저 회차 상태에서 내리고 그다음 기다리는 요청을 깨운다 — 끝없이 기다리는 요청이 없다.
+     * 재생성은 끝나면(성공 · 실패 · Error 모두) 먼저 회차 상태에서 내리고 그다음 기다리는 요청을 깨운다 — 재생성이 끝나면 남는 대기는 없다(재생성이 멈추는 경우는 아래 `단순화:` — 이 기다림에 제한 시간이 없다).
      */
     private fun <T : Any> coalesced(scheduleId: Long, before: Stamp, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
         while (true) {
@@ -292,14 +292,17 @@ class SeatMapView(
                     }
                     continue
                 }
+                // 단순화: 합류 기다림에 제한 시간이 없다 — 재생성이 멈추면(DB 응답 없음 · statement timeout 없음) 합류 요청은 제한 없이 기다린다.
+                // 고칠 때: 다음 ADR — 기다림 제한 시간 · 진행 중 재생성 경과 시간 지표 · 쿼리 제한 시간
                 val built = try {
                     flight.done.get()
                 } catch (e: ExecutionException) {
                     throw e.cause ?: e
                 }
                 rebuildMeters?.joined?.increment()
+                // 합류한 요청은 DB를 읽지 않았다 — source=cache(source=db는 DB를 읽은 요청 수)
                 @Suppress("UNCHECKED_CAST")
-                return respond(built.value as T, built.readAt, fromDb)
+                return respond(built.value as T, built.readAt, fromCache)
             }
             // 앞 재생성이 이 상태(기록한 (epoch, 세대))의 맵을 이미 담고 끝났으면 그것을 낸다 — 앞 재생성은 담은 뒤에 내려오므로(담기 → [RebuildState.finish])
             // 여기서 보이면 이미 담겼다. 그래서 같은 상태로 두 번 읽지 않는다(재생성 수 ≤ 상태가 바뀐 수 + 1). [before] 미스와 시작 사이 · 옛 재생성을 기다린 뒤에 생긴다.
@@ -500,6 +503,8 @@ class SeatMapView(
      * background 예약 · 실행(ADR-020 설계-3 · R4). 회차 상태([RebuildState])가 자기 잠금 아래 [hasStaleMap] · [submit]을 부른다.
      * 단순화: 재생성 스레드 하나가 모든 회차를 차례로 돌린다 — 한 회차의 재생성이 다른 회차의 반영을 그만큼 늦춘다(R4 상한의 '스케줄러 대기'). 동시에 낡는 회차가
      * 많아 대기가 지표(rebuild.duration × 회차 수)로 보이면 측정 뒤 스레드를 늘린다(명세 §10).
+     * 단순화: 재생성이 멈추면(DB 응답 없음 · statement timeout 없음) 이 스레드 하나가 잡혀 모든 회차가 낡은 맵을 내고, 끝나지 않은 재생성은 실패 지표에
+     * 드러나지 않는다(맵 없는 회차의 합류 기다림은 [coalesced]의 같은 한계). 고칠 때: 다음 ADR — 기다림 제한 시간 · 진행 중 재생성 경과 시간 지표 · 쿼리 제한 시간.
      */
     private inner class Background(minInterval: Duration) {
         val minIntervalNanos: Long = minInterval.toNanos()

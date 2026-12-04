@@ -147,6 +147,26 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
     }
 
     @Test
+    fun `source 지표 — 맵 없는 회차의 동시 미스는 재생성한 요청만 source=db +1 · 기다려 합류한 요청은 source=cache`() {
+        seats(2)
+        val hook = BlockFirstRead(s).also { it.install() }
+        val db0 = requests("event", "db")
+        val cache0 = requests("event", "cache")
+        val joined0 = count(M_JOINED)
+        val leader = Request("leader") { map() }
+        hook.awaitFirstRead()
+        val others = (1..3).map { Request("joiner-$it") { map() } }
+        awaitParked(others, "맵이 없어 진행 중 재생성을 기다린다")
+        hook.release.countDown()
+        (others + leader).forEach { it.join() }
+        (others + leader).forEach { assertEquals(null, it.failure, "${it.thread.name}: ${it.failure}") }
+        assertEquals(1, hook.reads.get(), "DB 읽기는 1번")
+        assertEquals(db0 + 1, requests("event", "db"), "source=db = DB를 읽은 요청 수")
+        assertEquals(cache0 + 3, requests("event", "cache"), "합류한 요청은 source=cache")
+        assertEquals(joined0 + 3, count(M_JOINED), "합류 수는 합류 지표가 따로 센다")
+    }
+
+    @Test
     fun `실패 뒤 재예약 — 실패한 재생성은 스스로 다시 돌지 않고 옛 맵을 낸다 · 다음 낡은 조회가 다시 예약한다`() {
         val (a) = seats(1)
         map()
@@ -204,6 +224,39 @@ class SeatMapBackgroundTest : SeatMapImplBase() {
             Thread.sleep(w.toMillis() * 2) // 남은 예약이 있었다면 돌았다
             assertEquals(2, reads.size, "무효화 10번이 예약 하나로 합쳐졌다(첫 조회 1 + 재생성 1)")
             assertTrue(registry.count(M_STALE) >= 1.0, "W 안 조회는 낡은 응답으로 센다")
+        } finally {
+            v.shutdown()
+        }
+    }
+
+    @Test
+    fun `W 반영 주기 — 쓰기가 W보다 짧은 간격으로 계속되는 동안에도 대략 W마다 재생성이 돌아 반영된다(무효화가 예약을 뒤로 미루지 않는다)`() {
+        // 명세 R4 예약 시각 = max(지금, 마지막 재생성 시작 + W) — 무효화마다 '지금 + W'로 다시 미루면(debounce) 쓰기가 계속되는 동안 재생성이 돌지 않는다
+        val ids = seats(40)
+        val w = Duration.ofMillis(300)
+        val margin = Duration.ofMillis(400)
+        val v = view(w, SimpleMeterRegistry())
+        try {
+            val reads = CopyOnWriteArrayList<Long>()
+            SeatMapTestHooks.afterDbRead = { id -> if (id == s) reads += System.nanoTime() }
+            v.availability() // 맵 담기(첫 재생성)
+            val first = ids[0]
+            setHeld(first); v.invalidate(s)
+            val firstWrite = System.nanoTime()
+            var seenAt: Long? = null
+            var i = 1
+            val until = firstWrite + Duration.ofMillis(1_500).toNanos()
+            while (System.nanoTime() < until && i < ids.size) {
+                Thread.sleep(50)
+                setHeld(ids[i++]); v.invalidate(s)
+                if (seenAt == null && v.availability()[first] == false) seenAt = System.nanoTime()
+            }
+            val writesEnd = System.nanoTime()
+            val during = reads.count { it in firstWrite..writesEnd }
+            println("ADR-020 W 반영 주기: W ${w.toMillis()}ms · 쓰기 ${i}번(50ms 간격) · 쓰기 도중 재생성 $during · 첫 쓰기 반영 ${seenAt?.let { (it - firstWrite) / 1_000_000 }}ms")
+            assertTrue(during >= 2, "쓰기 도중 재생성 $during ≥ 2(대략 W마다 — 무효화가 예약을 미루면 0)")
+            val seen = seenAt ?: throw AssertionError("쓰기 도중 조회가 첫 쓰기 반영을 끝내 보지 못했다(무효화가 예약을 계속 미뤘다)")
+            assertTrue(seen - firstWrite <= (w + margin).toNanos(), "첫 쓰기 반영 ${(seen - firstWrite) / 1_000_000}ms ≤ W + 여유 ${(w + margin).toMillis()}ms")
         } finally {
             v.shutdown()
         }

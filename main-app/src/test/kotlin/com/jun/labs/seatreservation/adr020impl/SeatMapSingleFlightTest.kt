@@ -48,6 +48,26 @@ class SeatMapSingleFlightTest : SeatMapImplBase() {
     }
 
     @Test
+    fun `source 지표 — 동시 미스 N개 중 재생성한 요청만 source=db +1 · 합류한 N-1은 source=cache(ADR-019 계약 — DB를 읽었으면 db)`() {
+        seats(2)
+        val hook = BlockFirstRead(s).also { it.install() }
+        val db0 = requests("event", "db")
+        val cache0 = requests("event", "cache")
+        val joined0 = count(M_JOINED)
+        val leader = Request("leader") { map() }
+        hook.awaitFirstRead()
+        val others = (1..7).map { Request("joiner-$it") { map() } }
+        awaitParked(others, "나머지 요청은 진행 중 재생성을 기다린다")
+        hook.release.countDown()
+        (others + leader).forEach { it.join() }
+        (others + leader).forEach { assertNull(it.failure, "${it.thread.name}: ${it.failure}") }
+        assertEquals(1, hook.reads.get(), "DB 읽기는 1번")
+        assertEquals(db0 + 1, requests("event", "db"), "source=db = DB를 읽은 요청 수(재생성한 요청 1)")
+        assertEquals(cache0 + 7, requests("event", "cache"), "합류한 요청은 source=cache")
+        assertEquals(joined0 + 7, count(M_JOINED), "합류 수는 합류 지표가 따로 센다")
+    }
+
+    @Test
     fun `R2 · R3 — 옛 세대 재생성 중 커밋된 쓰기 뒤의 조회는 거기 합류하지 않고 다음 재생성 하나를 함께 받는다`() {
         val (a, b) = seats(2)
         val hook = BlockFirstRead(s).also { it.install() }
