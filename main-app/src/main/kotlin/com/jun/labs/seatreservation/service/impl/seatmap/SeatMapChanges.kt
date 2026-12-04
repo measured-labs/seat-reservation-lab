@@ -13,7 +13,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /**
  * ADR-019 좌석 맵 변경 신호(설계-1 · 3) — 좌석 상태를 쓰는 모든 경로가 방향을 가리지 않고 부른다(목록은 adr019impl 쓰기 지점 감시 테스트가 고정한다).
  * 신호는 **커밋 뒤에만** 간다(트랜잭션 동기화 afterCommit · 트랜잭션 밖이면 부른 자리에서 곧바로) — 롤백된 쓰기는 맵을 바꾸지 않는다.
- * 받는 쪽: event 모드면 그 회차 캐시 무효화(SeatMapView 세대 번호) · 푸시를 켰으면 그 좌석들의 변경 전송(SeatMapPush).
+ * 받는 쪽: event 모드면 그 회차 캐시 무효화(SeatMapView 세대 번호 · 좌석 id — ADR-020 patch의 고칠 목록) · 푸시를 켰으면 그 좌석들의 변경 전송(SeatMapPush).
  * 둘 다 아니면(none · ttl · redis — 기본은 event) 아무것도 하지 않는다 — 쓰기 경로에 더하는 일은 불 하나 확인이다(redis는 TTL로만 — 설계-4).
  */
 @Component
@@ -52,13 +52,14 @@ class SeatMapChanges(
     }
 
     private fun deliver(scheduleId: Long, seatIds: List<Long>) {
-        if (invalidates) view.invalidate(scheduleId)
+        if (invalidates) view.invalidate(scheduleId, seatIds)
         if (pushes) push.changed(scheduleId, seatIds)
     }
 
     /**
      * 커밋 뒤 전달. 우리 동기화는 가장 앞 순서로 돈다 — 같은 트랜잭션의 다른 afterCommit 콜백이 던지면 Spring이 뒤 콜백을 부르지 않으므로(신호 누락).
-     * 전달 자체의 예외도 밖으로 던지지 않는다(커밋은 이미 끝났다 — 호출자 응답을 바꾸거나 뒤 콜백을 막지 않게): ERROR 로그 + 지표 [SIGNAL_FAILURES_METRIC].
+     * 전달 자체의 예외도 밖으로 던지지 않는다(커밋은 이미 끝났다 — 호출자 응답을 바꾸거나 뒤 콜백을 막지 않게): ERROR 로그 + 지표 [SIGNAL_FAILURES_METRIC] +
+     * [SeatMapView.signalFailed](ADR-020 patch — 놓친 신호가 있을 수 있으니 다음 재생성은 전체 읽기).
      */
     private fun afterCommit(block: () -> Unit) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) return guarded(block)
@@ -73,6 +74,7 @@ class SeatMapChanges(
             block()
         } catch (e: Exception) {
             meters.counter(SIGNAL_FAILURES_METRIC).increment()
+            view.signalFailed()
             log.error("좌석 맵 변경 신호 전달 실패 — event 캐시 · 푸시가 이 변경을 놓쳤을 수 있다", e)
         }
     }
