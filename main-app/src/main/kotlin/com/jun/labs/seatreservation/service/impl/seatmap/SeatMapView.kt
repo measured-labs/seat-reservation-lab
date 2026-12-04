@@ -12,6 +12,7 @@ import com.jun.labs.seatreservation.service.RebuildTiming
 import com.jun.labs.seatreservation.service.impl.expiry.SeatMapEntry
 import com.jun.labs.seatreservation.service.impl.expiry.SeatMapQuery
 import io.micrometer.core.instrument.MeterRegistry
+import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import java.io.ByteArrayOutputStream
@@ -22,6 +23,10 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -62,7 +67,11 @@ data class SeatMapChange(val seatId: Long, val available: Boolean)
  * - single-flight: 회차마다 재생성 하나만 돈다([coalesced] — 설계-2). 조회는 시작 때 본 (epoch, 세대)와 같거나 그 뒤 상태에서 시작한 재생성에만 합류하고,
  *   옛 상태의 재생성이 돌면 그것이 끝난 뒤 시작하는 다음 재생성을 기다린다. 재생성이 실패하면 합류한 요청도 같은 예외를 받는다(다음 요청은 다시 시도).
  *   적재 규칙은 같다(재생성이 DB를 읽기 전에 기록한 상태가 그대로일 때만).
- * - background: 아직(ADR-020 task 02) single-flight와 같이 동작한다 — 옛 맵을 내는 경로 · 예약 · W가 아직 없다.
+ * - background(설계-3 · R4 — [Background]): 무효화는 맵을 지우지 않고 세대만 올린다(담긴 맵의 세대가 회차 세대보다 앞이면 낡음). 그 회차의 맵이 이 epoch에 담겨 있으면
+ *   조회는 기다리지 않고 그 맵을 받는다(낡았으면 `seat.seatmap.stale` +1). 재생성은 무효화 때 회차마다 하나만 max(지금, 마지막 재생성 시작 + W)에 예약하고(예약 전
+ *   무효화는 합쳐진다) 앱 안 스케줄러 스레드 하나가 돌린다. 맵이 없는 회차(처음 · 전체 비움 뒤)는 single-flight로 기다린다. 재생성 중 무효화가 오면 결과를 담은 뒤
+ *   다시 예약한다. 담기는 epoch가 같고 담긴 맵보다 오래된 상태가 아닐 때만이다. 재생성 실패(스케줄러 거부 포함)는 옛 맵을 두고 지표 · 로그를 남기며, 다음 무효화나
+ *   다음 낡은 조회가 다시 예약한다(W를 지킨다).
  * - build patch: 아직(task 03) full과 같이 회차 전체를 읽는다(재생성 지표 build 태그도 full).
  * 재생성 지표(event에서만 — [RebuildMeters]): 재생성 수 · 시간 · 합류 · 실패. 합류한 요청의 응답은 `seat.seatmap.requests` source=db로도 센다(캐시가 아니라 방금 읽은 맵 —
  * DB 읽기 수는 재생성 수 지표가 센다).
@@ -95,6 +104,8 @@ class SeatMapView(
     /** ADR-020 — event에서만 쓴다(기동 검사 R6가 다른 모드의 rebuild 키를 거부한다) */
     private val coalesces = mode == SeatMapMode.EVENT && properties.rebuild.timing != RebuildTiming.PER_REQUEST
     private val rebuildMeters = if (mode == SeatMapMode.EVENT) RebuildMeters(meters) else null
+    /** background면 예약 · 실행을 맡는다(설계-3) — 그 밖에는 null */
+    private val background = if (coalesces && properties.rebuild.timing == RebuildTiming.BACKGROUND) Background(properties.rebuild.minInterval) else null
 
     private data class Stamp(val epoch: Long, val generation: Long) {
         /** [other]와 같거나 그 뒤의 상태인가 — epoch · 세대는 모두 줄지 않는다(세대는 전체 비움에도 그대로) */
@@ -138,14 +149,20 @@ class SeatMapView(
     fun readChanges(scheduleId: Long, seatIds: Collection<Long>): List<SeatMapChange> =
         query.seatsIn(scheduleId, seatIds).map { SeatMapChange(it.seatId, it.status == SeatStatus.AVAILABLE) }
 
-    /** event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 항목을 지운다 */
+    /**
+     * event 무효화(커밋 뒤 — SeatMapChanges) — 세대를 먼저 올리고(회차 상태의 잠금 아래) 항목을 지운다.
+     * background는 항목을 지우지 않는다 — 세대가 오른 것으로 낡음이 표시되고, 같은 잠금 아래 재생성을 예약한다([RebuildState.signal]).
+     */
     fun invalidate(scheduleId: Long) {
-        while (!states.computeIfAbsent(scheduleId) { RebuildState() }.signal()) {
+        while (!newState(scheduleId).signal()) {
             // 방금 뺀 상태를 잡았다 — 표에서 새 상태를 다시 얻는다
         }
+        if (background != null) return
         localSeats.remove(scheduleId)
         localBodies.remove(scheduleId)
     }
+
+    private fun newState(scheduleId: Long) = states.computeIfAbsent(scheduleId) { RebuildState(it, background) }
 
     /**
      * 전체 비움(loadtest 초기화 커밋 뒤 — 지워진 회차의 맵이 남지 않게). 앱 메모리 + redis 모드면 Redis의 초기화 세대([REDIS_EPOCH_KEY])를 올린다 —
@@ -175,7 +192,16 @@ class SeatMapView(
     private fun <T : Any> local(scheduleId: Long, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
         val before = stamp(scheduleId)
         val now = clock.instant()
-        cache[scheduleId]?.takeIf { it.stamp == before && fresh(it.readAt, now) }?.let { return respond(it.value, it.readAt, fromCache) }
+        val cached = cache[scheduleId]
+        cached?.takeIf { it.stamp == before && fresh(it.readAt, now) }?.let { return respond(it.value, it.readAt, fromCache) }
+        if (background != null && cached != null && cached.stamp.epoch == before.epoch) {
+            // background — 이 epoch의 맵이 있으면 기다리지 않는다. 낡았으면 세고, 예약이 없으면(재생성 실패 · 스케줄러 거부 뒤) 다시 예약한다
+            if (!cached.stamp.atOrAfter(before)) {
+                rebuildMeters?.stale?.increment()
+                states[scheduleId]?.ensureScheduled()
+            }
+            return respond(cached.value, cached.readAt, fromCache)
+        }
         if (coalesces) return coalesced(scheduleId, before, cache, make)
         val readAt = clock.instant()
         val value = rebuild(scheduleId, make)
@@ -217,7 +243,7 @@ class SeatMapView(
      */
     private fun <T : Any> coalesced(scheduleId: Long, before: Stamp, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): T {
         while (true) {
-            val state = states.computeIfAbsent(scheduleId) { RebuildState() }
+            val state = newState(scheduleId)
             val (flight, mine) = state.startOrJoin(epoch) ?: continue
             if (!mine) {
                 if (!flight.stamp.atOrAfter(before)) {
@@ -240,26 +266,61 @@ class SeatMapView(
             // 앞 재생성이 이 상태(기록한 (epoch, 세대))의 맵을 이미 담고 끝났으면 그것을 낸다 — 앞 재생성은 담은 뒤에 내려오므로(담기 → [RebuildState.finish])
             // 여기서 보이면 이미 담겼다. 그래서 같은 상태로 두 번 읽지 않는다(재생성 수 ≤ 상태가 바뀐 수 + 1). [before] 미스와 시작 사이 · 옛 재생성을 기다린 뒤에 생긴다
             cache[scheduleId]?.takeIf { it.stamp == flight.stamp }?.let { hit ->
-                state.finish(flight, states, scheduleId)
+                state.finish(flight, states, failed = false)
                 flight.done.complete(Built(hit.value, hit.readAt))
                 return respond(hit.value, hit.readAt, fromCache)
             }
-            var built: Built? = null
-            var failure: Throwable? = null
-            try {
-                val readAt = clock.instant()
-                val value = rebuild(scheduleId, make)
-                if (stamp(scheduleId) == flight.stamp) cache[scheduleId] = Cached(value, readAt, flight.stamp)
-                built = Built(value, readAt)
-            } catch (e: Throwable) {
-                failure = e
-            } finally {
-                state.finish(flight, states, scheduleId)
-                if (built != null) flight.done.complete(built) else flight.done.completeExceptionally(failure ?: IllegalStateException("좌석 맵 재생성이 결과 없이 끝났다"))
-            }
-            failure?.let { throw it }
+            val built = fly(scheduleId, state, flight, cache, make)
             @Suppress("UNCHECKED_CAST")
-            return respond(built!!.value as T, built.readAt, fromDb)
+            return respond(built.value as T, built.readAt, fromDb)
+        }
+    }
+
+    /**
+     * 시작한 재생성 [flight]를 부른 스레드에서 돌린다(single-flight 미스의 요청 스레드 · background 스케줄러 스레드) — DB 읽기 → 담기([store]) →
+     * 회차 상태에서 내림([RebuildState.finish] — 담은 뒤) → 기다리는 요청을 깨움. 실패(Error 포함)도 내리고 깨운 뒤 그대로 던진다.
+     */
+    private fun <T : Any> fly(scheduleId: Long, state: RebuildState, flight: Flight, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T): Built {
+        var built: Built? = null
+        var failure: Throwable? = null
+        try {
+            val readAt = clock.instant()
+            val value = rebuild(scheduleId, make)
+            store(scheduleId, cache, Cached(value, readAt, flight.stamp))
+            built = Built(value, readAt)
+        } catch (e: Throwable) {
+            failure = e
+        } finally {
+            state.finish(flight, states, failed = built == null)
+            if (built != null) flight.done.complete(built) else flight.done.completeExceptionally(failure ?: IllegalStateException("좌석 맵 재생성이 결과 없이 끝났다"))
+        }
+        failure?.let { throw it }
+        return built!!
+    }
+
+    /**
+     * 재생성 결과를 담는다. single-flight: 재생성이 기록한 상태가 지금 상태와 같을 때만(설계-2).
+     * background: epoch가 같고 담긴 맵보다 오래된 상태가 아닐 때 — 재생성 중 무효화가 왔어도 담는다(낡은 맵이 덜 낡게. 그 무효화는 [RebuildState.finish]가 다시 예약한다).
+     * 회차당 재생성은 하나라 담기끼리 겹치지 않는다.
+     */
+    private fun <T : Any> store(scheduleId: Long, cache: ConcurrentHashMap<Long, Cached<T>>, entry: Cached<T>) {
+        if (background == null) {
+            if (stamp(scheduleId) == entry.stamp) cache[scheduleId] = entry
+            return
+        }
+        if (entry.stamp.epoch != epoch.get()) return
+        val current = cache[scheduleId]
+        if (current == null || current.stamp.epoch != entry.stamp.epoch || entry.stamp.atOrAfter(current.stamp)) cache[scheduleId] = entry
+    }
+
+    /** background 예약 하나의 실행(스케줄러 스레드) — 그 회차의 낡은 맵이 아직 있고 진행 중인 재생성이 없을 때만 재생성한다. 실패는 지표(rebuild 안) · 로그로 남기고 삼킨다 */
+    private fun <T : Any> backgroundRebuild(scheduleId: Long, cache: ConcurrentHashMap<Long, Cached<T>>, make: (List<SeatMapSeat>) -> T) {
+        val state = states[scheduleId] ?: return
+        val flight = state.startBackground(epoch) ?: return
+        try {
+            fly(scheduleId, state, flight, cache, make)
+        } catch (e: Throwable) {
+            log.warn("좌석 맵 뒤 재생성 실패 — 옛 맵을 그대로 낸다(회차 {} · 다음 무효화나 다음 조회 때 다시 예약): {}", scheduleId, e.toString())
         }
     }
 
@@ -273,21 +334,29 @@ class SeatMapView(
 
     /**
      * 회차 하나의 재생성 상태(ADR-020 설계-2 · 4) — 세대와 진행 중인 재생성을 이 객체의 잠금 하나 아래 둔다. 신호([signal] — 세대 올림)와
-     * 재생성 시작([startOrJoin] — (epoch, 세대) 기록)이 이 상태에 대한 원자적 전이다. 그래서 회차당 동시 재생성은 하나이고(R3), 재생성이 기록한 세대 뒤의
-     * 신호는 모두 다음 재생성 몫이다. patch(task 03)의 '고칠 좌석 추가 · 가져가기 · 되돌림'은 이 세 전이에 붙는다.
+     * 재생성 시작([startOrJoin] · background 예약의 [startBackground] — (epoch, 세대) 기록) · 끝([finish] — 성공 · 실패 · 미적재 모두)이 이 상태에 대한 원자적 전이다.
+     * 그래서 회차당 동시 재생성은 하나이고(R3), 재생성이 기록한 세대 뒤의 신호는 모두 다음 재생성 몫이다. patch(task 03)의 '고칠 좌석 추가 · 가져가기 · 되돌림'은 이 전이들에 붙는다.
      * 세대 0인 상태는 담은 것이 없어(없음 = 세대 0) 재생성이 끝날 때 표에서 뺀다 — 없는 회차 id 요청이 표를 키우지 않게. 뺀 상태는 [retired]라
      * 그것을 잡은 쪽은 표에서 다시 얻는다(세대는 줄지 않는다 — 0일 때만 빼므로).
+     * background([bg])면 예약([scheduled]) · 마지막 재생성 시작 시각도 이 잠금 아래 둔다 — 신호(세대 올림 + 예약) · 재생성 시작(기록 + 예약 풀기) · 끝(내림 + 다시 예약)이
+     * 각각 한 번의 전이라, 예약 · 재생성 사이에 끼어든 무효화가 사라지지 않는다(재생성 중 신호는 끝이 다시 예약한다). 맵이 담긴 세대 0 상태는 빼지 않는다
+     * (마지막 재생성 시작 시각을 지켜 첫 무효화도 W를 지키게 — 담긴 회차 수만큼만 남는다).
      */
-    private class RebuildState {
+    private class RebuildState(private val scheduleId: Long, private val bg: Background?) {
         @Volatile var generation = 0L
             private set
-        private var running: Flight? = null
+        @Volatile private var running: Flight? = null
         private var retired = false
+        /** background 예약이 스케줄러에 들어가 아직 시작하지 않았다 */
+        @Volatile private var scheduled = false
+        /** 마지막 재생성 시작(System.nanoTime — 시계 조정과 무관) · 없으면 null */
+        private var lastStart: Long? = null
 
-        /** 무효화 — 세대를 올린다. 뺀 상태면 false(표에서 다시 얻는다) */
+        /** 무효화 — 세대를 올리고, background면 낡은 맵의 재생성을 예약한다(이미 예약 · 진행 중이면 합쳐진다). 뺀 상태면 false(표에서 다시 얻는다) */
         @Synchronized fun signal(): Boolean {
             if (retired) return false
             generation++
+            scheduleIfStale()
             return true
         }
 
@@ -295,17 +364,91 @@ class SeatMapView(
         @Synchronized fun startOrJoin(epoch: AtomicLong): Pair<Flight, Boolean>? {
             if (retired) return null
             running?.let { return it to false }
-            return Flight(Stamp(epoch.get(), generation)).also { running = it } to true
+            return start(epoch) to true
         }
 
-        /** 끝난 재생성을 내린다 · 세대가 0이면 표에서 뺀다 */
-        @Synchronized fun finish(flight: Flight, states: ConcurrentHashMap<Long, RebuildState>, scheduleId: Long) {
+        /** background 예약의 시작 — 예약을 풀고, 진행 중인 재생성이 없고 맵이 아직 낡았으면 지금 (epoch, 세대)를 기록해 시작한다. 아니면 null(할 일 없음) */
+        @Synchronized fun startBackground(epoch: AtomicLong): Flight? {
+            scheduled = false
+            if (retired || running != null || !bg!!.hasStaleMap(scheduleId, generation)) return null
+            return start(epoch)
+        }
+
+        /** 낡은 맵을 낸 조회 — 예약도 진행 중인 재생성도 없으면(재생성 실패 · 스케줄러 거부 뒤) 다시 예약한다. 평소에는 잠그지 않고 돌아간다 */
+        fun ensureScheduled() {
+            if (scheduled || running != null) return
+            synchronized(this) { if (!retired) scheduleIfStale() }
+        }
+
+        private fun start(epoch: AtomicLong): Flight {
+            lastStart = System.nanoTime()
+            return Flight(Stamp(epoch.get(), generation)).also { running = it }
+        }
+
+        /** 잠금 아래 — background · 예약 없음 · 진행 중 없음 · 이 epoch의 맵이 지금 세대보다 낡음일 때 max(지금, 마지막 시작 + W)에 예약한다 */
+        private fun scheduleIfStale() {
+            val b = bg ?: return
+            if (scheduled || running != null || !b.hasStaleMap(scheduleId, generation)) return
+            val delay = lastStart?.let { it + b.minIntervalNanos - System.nanoTime() } ?: 0L
+            scheduled = b.submit(scheduleId, maxOf(delay, 0L))
+        }
+
+        /**
+         * 끝난 재생성을 내린다 · 세대가 0이면 표에서 뺀다(background는 맵이 없을 때만). background면 그 사이 무효화로 맵이 다시 낡았을 때 다시 예약한다 —
+         * [failed]면 하지 않는다(DB가 계속 실패할 때 W마다 스스로 돌지 않게 — 다음 무효화나 다음 낡은 조회가 예약한다).
+         */
+        @Synchronized fun finish(flight: Flight, states: ConcurrentHashMap<Long, RebuildState>, failed: Boolean) {
             if (running === flight) running = null
-            if (generation == 0L) {
+            if (generation == 0L && (bg == null || !bg.hasMap(scheduleId))) {
                 retired = true
                 states.remove(scheduleId, this)
+                return
             }
+            if (!failed) scheduleIfStale()
         }
+    }
+
+    /**
+     * background 예약 · 실행(ADR-020 설계-3 · R4). 회차 상태([RebuildState])가 자기 잠금 아래 [hasStaleMap] · [submit]을 부른다.
+     * 단순화: 재생성 스레드 하나가 모든 회차를 차례로 돌린다 — 한 회차의 재생성이 다른 회차의 반영을 그만큼 늦춘다(R4 상한의 '스케줄러 대기'). 동시에 낡는 회차가
+     * 많아 대기가 지표(rebuild.duration × 회차 수)로 보이면 측정 뒤 스레드를 늘린다(명세 §10).
+     */
+    private inner class Background(minInterval: Duration) {
+        val minIntervalNanos: Long = minInterval.toNanos()
+        private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "seatmap-rebuild").apply { isDaemon = true } }
+
+        private fun entry(scheduleId: Long): Cached<*>? = if (servesBytes) localBodies[scheduleId] else localSeats[scheduleId]
+
+        /** 이 epoch의 맵이 담겨 있다 */
+        fun hasMap(scheduleId: Long): Boolean = entry(scheduleId)?.stamp?.epoch == epoch.get()
+
+        /** 이 epoch의 맵이 담겨 있고 그 세대가 [generation]보다 앞이다(낡음) */
+        fun hasStaleMap(scheduleId: Long, generation: Long): Boolean =
+            entry(scheduleId)?.stamp?.let { it.epoch == epoch.get() && it.generation < generation } ?: false
+
+        /** [delayNanos] 뒤 재생성을 예약한다 — 스케줄러가 거부하면(종료 중 등) 재생성 실패와 같이 세고 남긴 뒤 false */
+        fun submit(scheduleId: Long, delayNanos: Long): Boolean = try {
+            executor.schedule({ run(scheduleId) }, delayNanos, TimeUnit.NANOSECONDS)
+            true
+        } catch (e: RejectedExecutionException) {
+            rebuildMeters?.failures?.increment()
+            log.warn("좌석 맵 뒤 재생성 예약 거부 — 옛 맵을 그대로 낸다(회차 {} · 다음 무효화나 다음 조회 때 다시 예약): {}", scheduleId, e.toString())
+            false
+        }
+
+        private fun run(scheduleId: Long) {
+            if (servesBytes) backgroundRebuild(scheduleId, localBodies, ::toBody) else backgroundRebuild(scheduleId, localSeats) { it }
+        }
+
+        fun shutdown() {
+            executor.shutdownNow()
+        }
+    }
+
+    /** 앱 종료 — background 재생성 스레드를 멈춘다(진행 중인 재생성은 인터럽트 · 남은 예약은 버린다) */
+    @PreDestroy
+    fun shutdown() {
+        background?.shutdown()
     }
 
     /** ADR-020 재생성 지표(설계-5 · 명세 R8) — event에서만 만든다 */
@@ -314,11 +457,8 @@ class SeatMapView(
         val fullDuration = meters.timer(REBUILD_DURATION_METRIC, "build", "full")
         val joined = meters.counter(REBUILD_JOINED_METRIC)
         val failures = meters.counter(REBUILD_FAILURES_METRIC)
-
-        init {
-            // 낡은 맵으로 답한 수 — background(task 02)가 센다. 이름이 먼저 보이게 지금 등록만 한다
-            meters.counter(STALE_METRIC)
-        }
+        /** 낡은 맵으로 답한 수 — background만 센다(다른 timing에서는 0으로 보인다) */
+        val stale = meters.counter(STALE_METRIC)
     }
 
     /** event는 무효화 전까지 · ttl은 읽기 시작 + TTL 전까지(정각 = 지남) */
