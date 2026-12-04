@@ -24,6 +24,7 @@
 | 12-04 01:2x | 메인 고장 내기(C1 — python `if (reconciler) "" else ` 지움 · grep 0) → SeatMapStartupHintDirectTest 실패(`reconciler — 좌석 맵 none 안내가 없어야 한다`) → 복구 grep 1 · 전체 `cleanTest test --rerun`(d3dee5fda 코드) exit 0 · main-app 1911 · 0 · 30 · mock-pg 24 · reconciler 6 | — |
 | 12-04 01:3x | 로컬 스모크(bootJar 1ebb1ddef 코드 · postgres:16 임시 컨테이너 seatlab-smoke-adr019d 127.0.0.1:25440): ② 키 없이 `--seat.hold.expiry-mode=lazy --seat.hold.counter-drift.cleanup.mode=schedule` → exit 1 · 첫 거부 `seat.seat-map.mode=event 는 seat.hold.expiry-mode=sweep에서만 쓴다 … 되돌리려면 seat.seat-map.mode=none … · seat.confirm.mode=current도 … · seat.hold-group.enabled=false도 … · seat.compensation.mode=none도` · public 표 0(스키마 무변경) ③ 안내 키 모두(none · current · 묶음 false · 보상 none) + lazy + schedule → Started 20.98초 ① 키 없이(loadtest 프로필 · PG 주소 · 보상 스케줄러 끔) → configprops mode EVENT · cacheForm BYTES · bytesEncoding GZIP · /internal/reset 1만 석 · gzip GET `Content-Encoding: gzip` · `Vary: Accept-Encoding` · 54,079B · 비gzip GET 701,695B · 풀면 같음 · 선점 201 → 다음 gzip GET available false(무효화) · seat.seatmap.requests mode event · source db · cache · 정합성 위반 0 · 앱 종료 · 컨테이너 제거 | 스모크 통과 |
 | 12-04 02:1x | 최종 코드(a7bfc4d4f · 1ebb1ddef) 전체 `cleanTest test --rerun` BUILD SUCCESSFUL 46분 19초 · main-app XML 357 · 1912 · 실패 0 · 오류 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler-app 6 · 0 · NEXT N00h · 측정 로그 1행 · CS 이슈 0건(아카이브 없음) | 완료 요약 |
+| 12-04 | 결과 보고 → 사용자 "진행하자" → push(feat/adr-019-default-switch · 4fed6421a · 기준 origin/main 89e1b6847 조상 확인) · PR #23 생성(본문 파일 · CI 검사 없음 · MERGEABLE) · merge 커밋 병합 **74f380547** · 정리: 재현 worktree wt-d1에 남은 변경 6파일은 a7bfc4d4f와 같음(diff 0) — `--force` 제거는 명시 요청 시만이라 남김 · stash 2개(rv2 · rv3 pre-checkout)도 남김 | 병합 완료 |
 
 ## 요구 대조
 
@@ -53,7 +54,7 @@
 | T03 | spec §0 Q/A 1 · §9 03 | NEXT 갱신(N00g ① 완료 · 서버 압축 안 켠 까닭) | NEXT N00h · N00g ① 완료 표시(다음 docs 커밋) | 닫음 |
 | T03 | spec §9 03 | 측정 로그 1행 | docs/measurement-log.md 2026-12-04 행(다음 docs 커밋) | 닫음 |
 | T03 | 리뷰 A4(2026-12-03 루프 1 채택 — 함께 바뀌어야 하는 곳) | `ops/expiry-mode-cutover/README.md` 4단계 좌석 맵 none · 묶음 끔 · 되돌릴 때 제거 | ops/expiry-mode-cutover/README.md:42-44 · ba4df2512 · d58419328 | 닫음 |
-| T03 | spec §7 | push · PR · 병합(결과 보고 뒤) | | 열림 |
+| T03 | spec §7 | push · PR · 병합(결과 보고 뒤) | PR #23 · merge 커밋 74f380547(log 12-04) | 닫음 |
 
 ## 리뷰 ledger
 
