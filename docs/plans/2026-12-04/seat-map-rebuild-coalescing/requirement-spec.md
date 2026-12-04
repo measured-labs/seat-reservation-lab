@@ -187,6 +187,10 @@ ADR-020 '좌석 맵 재생성 합치기와 쓰기 속도'의 설계 문서를 �
 - **적용 범위:** rebuild 키는 mode event에만 쓴다. ttl의 만료 동시 미스는 이번 범위 밖이다(ttl은 후보 밖).
 - **background 재생성 시작:** 무효화 때 예약한다(조회가 올 때까지 미루지 않는다). 캐시에 맵이 있는 회차만 예약한다. 실행은 앱 안 단일 스레드 스케줄러가 맡는다. 회차가 많아지면 스레드를 늘리는 것은 측정 뒤로 미룬다(`단순화:` 주석).
 - **patch의 맵 보관:** bytes 형태에서도 고치기용 좌석 목록을 함께 담는다. '형태 하나만 담는다'의 예외이며, patch일 때만 그렇다. 메모리는 1만 석 기준 약 수 MB이고 측정에서 확인한다.
+- **인터페이스 고정(2026-12-04 진행 중 결정 — blind 테스트와 구현이 같이 따른다):**
+  - 설정 값 표기: `timing` = `per-request` | `single-flight` | `background` · `build` = `full` | `patch` · `min-interval` = Duration(예 `0`, `50ms`).
+  - 지표 이름(R8): `seat.seatmap.rebuilds`(카운터 · 태그 `build` = full | patch) · `seat.seatmap.rebuild.duration`(타이머 · 태그 `build`) · `seat.seatmap.rebuild.joined`(카운터 — 자기가 시작하지 않은 재생성의 결과를 받은 요청) · `seat.seatmap.stale`(카운터 — background에서 무효화 뒤 낡은 맵으로 답함) · `seat.seatmap.rebuild.failures`(카운터). 재생성 수는 결과를 담았는지와 무관하게 DB 읽기를 시작한 재생성마다 1이다.
+  - 테스트 훅: 기존 `SeatMapTestHooks.afterDbRead(scheduleId)`는 모든 재생성(full · patch)의 DB 읽기 직후 · 직렬화와 적재 전에 그 재생성을 실행하는 스레드에서 한 번 불린다(시험이 여기서 재생성을 멈춰 경쟁 순서를 만든다). 기존 호출 위치(none · ttl · redis)는 그대로다.
 - **브랜치 · 문서:**
   - 브랜치는 `feat/adr-020-seat-map-rebuild`다.
   - ADR 파일 이름은 `ADR-020-seat-map-rebuild.md`다. 옛 020 · 021 · 022는 파일 이름을 바꿔 021 · 022 · 023이 된다.
