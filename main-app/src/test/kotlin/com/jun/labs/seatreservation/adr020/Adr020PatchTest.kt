@@ -86,8 +86,8 @@ abstract class Adr020PatchCases : Adr020Base() {
     fun `R5 (5-6) 맵에 없는 좌석이 신호되면 다음 재생성은 전체 읽기다`() {
         val (a) = seats(2)
         mapJson()
+        val p0 = rebuilds("patch") // 쓰기 전에 센다 — background는 무효화 때 곧바로 재생성해 응답 전에 셀 수 있다
         hold(a, 100)
-        val p0 = rebuilds("patch")
         awaitMapEquals(fullReadJson(), "쓰기 뒤")
         assertTrue(rebuilds("patch") - p0 >= 1.0, "전제 — 맵에 있는 좌석의 쓰기는 patch로 고친다($M_REBUILDS{build=patch})")
         val extra = createSeat(99).id!! // 신호 없는 새 좌석
@@ -103,8 +103,8 @@ abstract class Adr020PatchCases : Adr020Base() {
     fun `R5 (5-6) 전체 비움 뒤 다음 재생성은 전체 읽기다`() {
         val (a, b) = seats(2)
         mapJson()
+        val p0 = rebuilds("patch") // 쓰기 전에 센다(위와 같은 까닭)
         hold(a, 100)
-        val p0 = rebuilds("patch")
         awaitMapEquals(fullReadJson(), "쓰기 뒤")
         assertTrue(rebuilds("patch") - p0 >= 1.0, "전제 — patch로 고친다")
         changes.publishAll() // 트랜잭션 밖 → 곧바로 전체 비움
