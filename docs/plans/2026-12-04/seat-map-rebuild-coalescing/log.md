@@ -31,6 +31,8 @@
 | 12-04 | 최종 전체 시험(3143e8a68 코드 · t05-full3.log)이 세션 종료로 중단(main-app 시험 단계 · 결과 XML 0 · 남은 프로세스 · 컨테이너 0 확인) → 세션 재개 뒤 다시 실행(scratchpad/t05-full4.log) · 문서(README ADR-020 행 · 진행 상황 · ADR-020 상태 줄 · NEXT N00i) 작성 — 커밋 전 | 전체 시험 실행 중 |
 | 12-04 | 최종 전체 `cleanTest test --rerun`(3143e8a68 코드 · t05-full4.log) BUILD SUCCESSFUL 56분 44초 · rc 0 · 메인 XML 재계산: main-app 1,980(= 1,912 + 68) · 실패 0 · 오류 0 · 건너뜀 30 · mock-pg 24 · 0 · reconciler-app 6 · 0 | 완료 요약 · 문서 커밋 |
 | 12-04 | 완료 요약 워커 회수(Opus · 128,221 토큰 · 스니펫 git show에서 잘라 붙임) · 짚은 것: 스모크가 4ecd87cad 코드였음 → **최종 코드 3143e8a68로 스모크 다시**(bootJar · postgres:16 임시 컨테이너 · scratchpad/smoke20b): default full 980 · db 980 / sf-full 145 · 합류 798 / sf-patch full 1 · patch 175 · 합류 950 / bg-full-100ms 140 · stale 8,108 · db 1 / bg-patch-0 full 1 · patch 229 · stale 8,419 · 5조합 맵 = DB · 오류 0 · 실패 지표 0 · 정합성 위반 0 · 거부 exit 1 + 키 안내 · 컨테이너 제거 확인 · CS 이슈 0건 | 문서 커밋 · 결과 보고 |
+| 12-08 | 사용자 '진행하자'(결과 보고 뒤) → push origin feat/adr-020-seat-map-rebuild(047312c55) · PR #25 생성(base main · 본문 파일 · AI 표기 · 검증 출처 없음) | 병합 확인 대기 |
+| 12-08 | 사용자 '진행하고 21가면 되겠네' → PR #25 병합(merge 커밋 5f142f93a) · 다음 작업 = ADR-021(사용자 지정 — ADR-020 2단계 측정보다 먼저) | 끝 |
 
 ## 요구 대조
 
