@@ -4,6 +4,8 @@ import com.jun.labs.seatreservation.service.CompensationProperties
 import com.jun.labs.seatreservation.service.ConfirmMode
 import com.jun.labs.seatreservation.service.ExpiryMode
 import com.jun.labs.seatreservation.service.HoldGroupProperties
+import com.jun.labs.seatreservation.service.RebuildBuild
+import com.jun.labs.seatreservation.service.RebuildTiming
 import com.jun.labs.seatreservation.service.SeatConfirmProperties
 import com.jun.labs.seatreservation.service.SeatHoldProperties
 import com.jun.labs.seatreservation.service.SeatHoldProperties.CleanupMode
@@ -22,6 +24,7 @@ import org.springframework.stereotype.Component
  * 보장 범위는 [expiryHint]: 좌석 전략 · 매수 방식 · inject-app이 기본값일 때).
  * 설정만 보므로 Flyway migrate 앞(HoldStrategyMigrationGate 맨 앞)에서 먼저 돌고, Flyway가 꺼진 구성을 위해 [check]가 한 번 더 한다.
  * reconciler 프로필은 업무 요청을 받지 않으므로 보지 않는다.
+ * ADR-020: 재생성 방식(`seat.seat-map.rebuild.*`)의 맞지 않는 조합도 같은 자리에서 거부한다([checkRebuild] — 기본값이면 보지 않는다).
  */
 @Component
 @Profile("!reconciler")
@@ -64,6 +67,42 @@ class SeatMapStartupCheck(
             // redis-timeout은 redis 모드에서만 쓰므로 그때만 본다(다른 모드에서는 쓰지 않는 값이라 거부하지 않는다). 0 이하면 Lettuce가 제한 시간 없이 기다린다
             check(properties.mode != SeatMapMode.REDIS || properties.redisTimeout > java.time.Duration.ZERO) {
                 "seat.seat-map.redis-timeout은 0보다 커야 한다(seat.seat-map.mode=redis — 좌석 맵 전용 Redis 명령 · 연결 제한 시간) — 현재 ${properties.redisTimeout} · 기본 200ms로 두려면 키를 지운다"
+            }
+            checkRebuild(properties)
+        }
+
+        const val REBUILD_TIMING_KEY = "seat.seat-map.rebuild.timing"
+        const val REBUILD_MIN_INTERVAL_KEY = "seat.seat-map.rebuild.min-interval"
+        const val REBUILD_BUILD_KEY = "seat.seat-map.rebuild.build"
+
+        /**
+         * ADR-020 재생성 방식 검사(설계-5 · 명세 R6) — 맞지 않는 조합은 기동을 거부하고 되돌릴 키를 안내한다(자동으로 기본값이 되지 않는다).
+         * 기본값(per-request · full · 0)이면 보지 않는다 — 그래서 sweep 아닌 만료 방식 공통 안내([expiryHint])의 사슬에 들지 않는다.
+         * 뺀 것: [expiryHint]에 rebuild 키 안내 — 기본값이 아닌 rebuild 키로 sweep 아닌 만료 방식을 띄우면 그 안내(mode=none)를 따른 다음 기동이 여기서 다시 거부된다
+         * (명세 R6가 사슬 밖으로 정했다 — 이 메시지가 그때 rebuild 키를 지우라고 안내한다).
+         */
+        private fun checkRebuild(properties: SeatMapProperties) {
+            val r = properties.rebuild
+            if (r == SeatMapProperties.Rebuild()) return
+            val set = listOfNotNull(
+                "$REBUILD_TIMING_KEY=${r.timing.key}".takeIf { r.timing != RebuildTiming.PER_REQUEST },
+                "$REBUILD_MIN_INTERVAL_KEY=${r.minInterval}".takeIf { !r.minInterval.isZero },
+                "$REBUILD_BUILD_KEY=${r.build.key}".takeIf { r.build != RebuildBuild.FULL },
+            ).joinToString(" · ")
+            check(!r.minInterval.isNegative) {
+                "${REBUILD_MIN_INTERVAL_KEY}는 0 이상이어야 한다 — 현재 ${r.minInterval} · 기본 0으로 두려면 키를 지운다(ADR-020 설계-5)"
+            }
+            check(properties.mode == SeatMapMode.EVENT) {
+                "$set 는 seat.seat-map.mode=event에서만 쓴다 — 현재 mode=${properties.mode.tag} · " +
+                    "되돌리려면 rebuild 키를 지운다($REBUILD_TIMING_KEY=per-request · $REBUILD_BUILD_KEY=full · $REBUILD_MIN_INTERVAL_KEY=0), 또는 seat.seat-map.mode=event(ADR-020 설계-5)"
+            }
+            check(!(r.build == RebuildBuild.PATCH && r.timing == RebuildTiming.PER_REQUEST)) {
+                "$REBUILD_BUILD_KEY=patch는 회차당 재생성이 하나뿐인 $REBUILD_TIMING_KEY=single-flight · background에서만 쓴다 — 현재 per-request · " +
+                    "되돌리려면 $REBUILD_BUILD_KEY=full, 또는 $REBUILD_TIMING_KEY=single-flight(또는 background)(ADR-020 설계-4 · 5)"
+            }
+            check(r.minInterval.isZero || r.timing == RebuildTiming.BACKGROUND) {
+                "$REBUILD_MIN_INTERVAL_KEY(현재 ${r.minInterval})는 $REBUILD_TIMING_KEY=background에서만 쓴다 — 현재 ${r.timing.key} · " +
+                    "되돌리려면 $REBUILD_MIN_INTERVAL_KEY=0(키를 지운다), 또는 $REBUILD_TIMING_KEY=background(ADR-020 설계-3 · 5)"
             }
         }
 

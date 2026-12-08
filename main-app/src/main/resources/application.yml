@@ -80,6 +80,15 @@ seat:
     bytes-encoding: gzip
     push:
       enabled: false
+    # 재생성 방식(ADR-020 — mode event에서만). 기본 = per-request · full · 0(지금 그대로 — 기본값 교체는 측정 뒤 별도 작업).
+    #   timing = per-request(미스를 만난 요청이 각자 DB를 읽는다) | single-flight(회차마다 재생성 하나 — 같거나 뒤 상태의 재생성을 기다리는 요청이 결과를 함께 받는다) |
+    #   background(맵이 있으면 옛 맵을 바로 내고 재생성 하나가 뒤에서 돈다). min-interval = background의 재생성 간격 하한 W(Duration).
+    #   build = full(회차 전체를 읽는다) | patch(신호된 좌석만 다시 읽어 고친다 — single-flight · background에서만).
+    #   기동 거부(자동 후퇴 없음): 기본값이 아닌 키 + mode가 event 아님 · patch + per-request · min-interval > 0 + background 아님 · min-interval < 0.
+    rebuild:
+      timing: per-request
+      min-interval: 0s
+      build: full
   hold:
     ttl: 5m
     max-per-user: 2
